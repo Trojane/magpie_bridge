@@ -8,9 +8,7 @@
   4. 打包：调用 tools/build_fpk.py 生成 FPK，并打印 SHA-256。
 
 用法：
-    python tools/build.py                 # x86 包（默认）
-    python tools/build.py --arch arm      # ARM 包（Go 天然支持交叉编译）
-    python tools/build.py --arch all      # x86 + arm 各一个包
+    python tools/build.py                 # x86 包（当前只适配 x86）
     python tools/build.py --skip-frontend # 复用已有 dist（只改后端时用）
     python tools/build.py --skip-backend  # 只重新打包（二进制已就绪）
     python tools/build.py --out-dir dist  # 输出目录，默认 dist-fpk/
@@ -36,7 +34,7 @@ FPK_DIR = os.path.join(REPO, "src", "magpie-console-fpk")
 EMBED_DIR = os.path.join(GO_DIR, "embed")
 BIN_PATH = os.path.join(FPK_DIR, "app", "bin", "magpie-console")
 
-ARCHS = {"x86": "amd64", "arm": "arm64"}
+ARCHS = {"x86": "amd64"}
 
 
 def run(cmd, cwd=None, env=None):
@@ -138,7 +136,7 @@ def sha256(path):
 
 def main():
     parser = argparse.ArgumentParser(description="构建 magpieconsole FPK")
-    parser.add_argument("--arch", choices=["x86", "arm", "all"], default="x86")
+    parser.add_argument("--arch", choices=["x86"], default="x86", help="目标架构（目前只支持 x86）")
     parser.add_argument("--skip-frontend", action="store_true", help="复用已有 frontend/dist")
     parser.add_argument("--skip-backend", action="store_true", help="跳过 Go 编译（二进制已就绪）")
     parser.add_argument("--out-dir", default=os.path.abspath(os.path.join(REPO, "dist-fpk")))
@@ -151,7 +149,7 @@ def main():
     else:
         print("跳过前端构建（--skip-frontend）")
 
-    archs = ["x86", "arm"] if args.arch == "all" else [args.arch]
+    archs = [args.arch]
     for arch in archs:
         if not args.skip_backend:
             build_backend(arch, version)

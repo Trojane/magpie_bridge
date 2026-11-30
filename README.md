@@ -73,6 +73,7 @@
 - **数据全部来自 magpie 自己的接口**（`/v1/magpie/usage`、`/v1/magpie/quotas`、`/v1/models` 等），不直接解析 magpie 的内部文件格式，避免 magpie 升级后控制台跟着坏。
 - **日志是「tail 文件 + 结构化输出」的混合流。** 控制台自己的日志走 ring buffer（内存 4000 条）+ 文件；magpie 的日志按 300ms 轮询增量读取，首次只读末尾 128KB。两边都通过 SSE 推送快照，前端整份替换，重连后能自愈。
 - **SSE 而不是轮询。** 后端推、前端收，省电且移动端更稳；响应头带 `X-Accel-Buffering: no`，否则飞牛网关 / nginx 会把事件攒成一批再发，表现为「要等 30 秒才出结果」。
+- **同时监听 TCP 与 unix socket。** 飞牛网关（`trim_http_cgi`）不连端口，而是连应用目录下的 `magpieconsole.sock`（由 `app/ui/config` 的 `gatewaySocket` 指定）。少一个监听，桌面点开就是 Bad Gateway，所以这两个名字必须一致，`tools/build_fpk.py` 里有对应的自检。
 - **前端零 UI 框架。** 只有 Vue + Tailwind，图标是内联 SVG（`src/utils/icons.ts`），没有图标库、没有组件库、没有 Web 字体，首屏 gzip 后约 60KB。
 
 ### 目录结构
@@ -118,8 +119,7 @@ magpie-console/
 需要 Go 1.22+、Node 20+、Python 3.9+。
 
 ```bash
-python tools/build.py                 # x86 与 arm 全量构建
-python tools/build.py --arch x86      # 只出 x86
+python tools/build.py                 # 出 x86 包（当前只适配 x86）
 python tools/build.py --skip-frontend # 前端没改时跳过
 ```
 
@@ -146,6 +146,7 @@ go build -o magpie-console .
 | `--addr` | `MAGPIE_CONSOLE_ADDR` | 监听地址，默认 `0.0.0.0:8100` |
 | `--data` | `MAGPIE_CONSOLE_DATA` | 控制台数据目录（配置、会话、日志） |
 | `--base` | `MAGPIE_CONSOLE_BASE` | 挂在反代子路径下时的前缀，如 `/app/magpieconsole` |
+| `--sock` | `MAGPIE_CONSOLE_SOCK` | 额外监听的 unix socket 路径（飞牛网关通过它访问应用） |
 | `--no-open` | `MAGPIE_CONSOLE_NO_OPEN` | 不自动打开浏览器 |
 | `--version` | | 打印版本号 |
 

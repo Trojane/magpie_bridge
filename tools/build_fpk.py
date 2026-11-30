@@ -3,7 +3,6 @@
 
 用法：
     python tools/build_fpk.py                    # x86（读取 manifest 的 platform）
-    python tools/build_fpk.py --platform arm     # 打 ARM 包（需要先编 arm64 二进制）
     python tools/build_fpk.py --out-dir dist     # 自定义输出目录
 
 输出：<out-dir>/magpieconsole_<platform>_<manifest 版本>.fpk
@@ -31,7 +30,9 @@ ROOT = os.path.join(REPO, "src", "magpie-console-fpk")
 
 # 固定 mtime 让重复构建产生相同字节。
 FIXED_MTIME = 1795619359
-PLATFORMS = ("x86", "arm")
+# 目前只适配 x86（amd64）。ARM 包先不出：manifest 的 platform、构建脚本的
+# ARCHS 与这里的白名单必须一致，否则打出来的包会在错误架构上直接起不来。
+PLATFORMS = ("x86",)
 
 SERVICE_PORT = "8100"
 BIN_NAME = "magpie-console"
@@ -64,6 +65,26 @@ if not os.path.isfile(BIN):
         "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' "
         f"-o ../../magpie-console-fpk/app/bin/{BIN_NAME} ."
     )
+
+# 飞牛网关不走 TCP：它连 app/ui/config 里 gatewaySocket 声明的那个 unix socket。
+# 后端必须在同一个路径上监听，否则桌面点开就是 Bad Gateway（网关连不到上游）。
+# 这条检查就是为了防止两个文件再次不同步。
+UI_CONFIG = os.path.join(ROOT, "app", "ui", "config")
+UI_ENTRIES = json.load(open(UI_CONFIG, encoding="utf-8")).get(".url", {})
+MAIN_SH = open(os.path.join(ROOT, "cmd", "main"), encoding="utf-8").read()
+for entry_name, entry in UI_ENTRIES.items():
+    sock = entry.get("gatewaySocket")
+    if not sock:
+        continue
+    if f"$APPDIR/{sock}" not in MAIN_SH:
+        sys.exit(
+            f"自检失败：app/ui/config 的 {entry_name} 声明了 gatewaySocket={sock}，"
+            "但 cmd/main 没有把 $APPDIR/" + sock + " 作为 unix socket 传给后端"
+            "（飞牛网关会返回 Bad Gateway）"
+        )
+launch = (re.search(r"^desktop_applaunchname=(.+)$", manifest_text, re.M) or [None, ""])[1].strip()
+if launch and UI_ENTRIES and launch not in UI_ENTRIES:
+    sys.exit(f"自检失败：desktop_applaunchname={launch} 不在 app/ui/config 的 .url 里")
 
 # 文本文件统一转 LF 再进包。Windows 上编辑出来的 CRLF 会让 Linux 端的
 # `#!/bin/bash\r` 报 bad interpreter，或者让变量值末尾带 \r（路径全部错）。

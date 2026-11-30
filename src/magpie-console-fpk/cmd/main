@@ -45,6 +45,13 @@ start() {
   is_alive && exit 0
   [ -x "$BIN" ] || die "缺少可执行文件 $BIN"
 
+  # 先做一次自检。二进制架构不对（比如在 arm 机器上跑 x86 包）时，
+  # 没有这一步就只剩平台侧的 Bad Gateway，看不出真正原因。
+  if ! "$BIN" --version >/dev/null 2>&1; then
+    VER_ERR="$("$BIN" --version 2>&1 | head -n 3)"
+    die "无法运行 $BIN：$VER_ERR"
+  fi
+
   # 飞牛的 cmd 环境不保证给一个可写的 HOME。控制台只读写自己的数据目录，
   # 但仍显式设一个兜底 HOME，避免子进程（magpie）继承到不可写路径。
   HOME="$VARDIR/home"
@@ -55,9 +62,11 @@ start() {
   export TRIM_APPNAME="magpieconsole"
   # 控制台自身的数据目录（配置、日志、访问记录都在这里）
   export MAGPIE_CONSOLE_DATA="$VARDIR"
-  # 只监听本机：外部访问统一走飞牛网关反代（/app/magpieconsole）
-  export MAGPIE_CONSOLE_ADDR="127.0.0.1:${PORT}"
+  # 监听所有网卡（与端口探测保持一致）；外部访问仍统一走飞牛网关反代（/app/magpieconsole）。
+  export MAGPIE_CONSOLE_ADDR="0.0.0.0:${PORT}"
   export MAGPIE_CONSOLE_BASE="/app/magpieconsole"
+  # 飞牛网关不走 TCP，而是连这个 unix socket（app/ui/config 里的 gatewaySocket 必须同名）
+  export MAGPIE_CONSOLE_SOCK="$APPDIR/magpieconsole.sock"
   export MAGPIE_CONSOLE_NO_OPEN=1
 
   # magpie 的数据目录与日志位置：平台若注入 MAGPIE_CONFIG 就透传，

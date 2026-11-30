@@ -24,6 +24,7 @@ func main() {
 		addr    = flag.String("addr", "", "监听地址，默认 0.0.0.0:8100（或 MAGPIE_CONSOLE_ADDR）")
 		dataDir = flag.String("data", "", "控制台数据目录（或 MAGPIE_CONSOLE_DATA）")
 		baseURL = flag.String("base", "", "反向代理前缀，如 /app/magpieconsole")
+		sock    = flag.String("sock", "", "额外监听的 unix socket 路径（或 MAGPIE_CONSOLE_SOCK）")
 		noOpen  = flag.Bool("no-open", false, "不自动打开浏览器")
 		showVer = flag.Bool("version", false, "打印版本后退出")
 	)
@@ -37,6 +38,7 @@ func main() {
 	listenAddr := firstNonEmpty(*addr, os.Getenv("MAGPIE_CONSOLE_ADDR"), "0.0.0.0:8100")
 	dir := firstNonEmpty(*dataDir, os.Getenv("MAGPIE_CONSOLE_DATA"), defaultDataDir())
 	base := strings.TrimRight(firstNonEmpty(*baseURL, os.Getenv("MAGPIE_CONSOLE_BASE")), "/")
+	sockPath := firstNonEmpty(*sock, os.Getenv("MAGPIE_CONSOLE_SOCK"))
 
 	store, err := NewConfigStore(dir)
 	if err != nil {
@@ -91,6 +93,18 @@ func main() {
 	}
 	logInfo("已监听 http://%s%s", listenAddr, base)
 
+	// 飞牛的网关不走 TCP，而是连应用目录下的 unix socket（manifest 旁边的
+	// app/ui/config 里用 gatewaySocket 声明）。少了这个监听，页面会直接报 Bad Gateway。
+	if sockPath != "" {
+		if err := listenUnix(httpSrv, sockPath); err != nil {
+			// socket 起不来不影响本机直接访问，但要留下明确原因，否则只会看到网关的 502。
+			logError("无法监听 unix socket %s：%v", sockPath, err)
+		} else {
+			logInfo("已监听 unix socket：%s", sockPath)
+			defer os.Remove(sockPath)
+		}
+	}
+
 	url := "http://" + displayAddr(listenAddr) + base + "/"
 	logInfo("控制台地址：%s", url)
 	if !*noOpen && os.Getenv("MAGPIE_CONSOLE_NO_OPEN") == "" {
@@ -122,6 +136,33 @@ func main() {
 	defer cancel()
 	httpSrv.Shutdown(ctx)
 	logs.flush()
+}
+
+// listenUnix 在 path 上起一个 unix socket，用同一份 handler 提供服务。
+// 飞牛网关通过它访问应用；权限给到 0660，只允许同用户/同组连接。
+func listenUnix(srv *http.Server, path string) error {
+	// 上次异常退出可能留下死 socket，先清掉，否则 Listen 会报 address already in use。
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if d := filepath.Dir(path); d != "" && d != "." {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o660); err != nil {
+		logWarn("无法设置 socket 权限 %s：%v", path, err)
+	}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logError("unix socket 服务异常退出：%v", err)
+		}
+	}()
+	return nil
 }
 
 func firstNonEmpty(vals ...string) string {
