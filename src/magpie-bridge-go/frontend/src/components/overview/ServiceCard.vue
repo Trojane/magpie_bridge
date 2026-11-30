@@ -122,7 +122,8 @@ const statusDot = computed(() => {
       <span>{{ t('overview_console_uptime') }}: <span class="font-mono">{{ consoleUptimeText }}</span></span>
     </div>
 
-    <!-- 操作按钮：停止 / 重启都先弹确认（在父组件里） -->
+    <!-- 操作按钮：停止 / 重启都先弹确认（在父组件里）。
+         未运行时除「启动」外也给「重启」——启动失败后靠它把进程重新拉起。 -->
     <div class="grid grid-cols-2 gap-3 mt-auto pt-4">
       <button
         v-if="!running"
@@ -135,10 +136,10 @@ const statusDot = computed(() => {
         <button class="g-btn-danger !h-9 !text-sm" :disabled="busy" @click="emit('stop')">
           {{ t('overview_stop') }}
         </button>
-        <button class="g-btn-warning !h-9 !text-sm" :disabled="busy" @click="emit('restart')">
-          {{ t('overview_restart') }}
-        </button>
       </template>
+      <button class="g-btn-warning !h-9 !text-sm" :disabled="busy" @click="emit('restart')">
+        {{ t('overview_restart') }}
+      </button>
     </div>
   </section>
 </template>

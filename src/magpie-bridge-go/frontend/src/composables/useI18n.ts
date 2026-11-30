@@ -118,6 +118,7 @@ const zh = {
   overview_started: '已启动',
   overview_stopped_toast: '已停止',
   overview_restarted: '已重启',
+  overview_enter: '标签页进入',
 
   // ===== 概览：版本 =====
   overview_version_card: '版本',
@@ -403,6 +404,7 @@ const en: Record<string, string> = {
   overview_started: 'Started',
   overview_stopped_toast: 'Stopped',
   overview_restarted: 'Restarted',
+  overview_enter: 'Open in a new tab',
 
   overview_version_card: 'Version',
   overview_current_version: 'Current',

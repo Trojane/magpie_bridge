@@ -316,11 +316,11 @@ html, body {
       display: contents;
     }
 
-    /* 单列阅读顺序：服务 → 用量 → 版本 → 额度 → 访问记录。
-       桌面端访问记录在左列、版本与额度在右列，桌面顺序不受影响。 */
+    /* 单列阅读顺序：服务 → 版本 → 用量 → 额度 → 访问记录。
+       桌面端服务 + 版本在左列、用量 + 额度 + 访问在右列，桌面顺序不受影响。 */
     .ov-order-service { order: 1; }
-    .ov-order-usage   { order: 2; }
-    .ov-order-version { order: 3; }
+    .ov-order-version { order: 2; }
+    .ov-order-usage   { order: 3; }
     .ov-order-quota   { order: 4; }
     .ov-order-access  { order: 5; }
   }

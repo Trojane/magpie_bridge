@@ -33,11 +33,33 @@ const (
 
 // accessTailRow 只解析用得到的字段；magpie 的 usage.jsonl 字段很多，多余字段忽略。
 type accessTailRow struct {
-	T        string `json:"t"`
-	ClientIP string `json:"client_ip"`
-	Agent    string `json:"agent"`
-	Model    string `json:"model"`
-	Status   int    `json:"status"`
+	T        string        `json:"t"`
+	ClientIP magpieClientIP `json:"client_ip"`
+	Agent    string        `json:"agent"`
+	Model    string        `json:"model"`
+	Status   int           `json:"status"`
+}
+
+// magpieClientIP 兼容两种写法：新版 magpie 写成字符串 "127.0.0.1"，旧版/部分平台写成数组
+// ["127.0.0.1"]。若当成纯 string 解析，数组会整行反序列化失败、被静默跳过，
+// 导致「访问记录始终为空」。这里两种都接，取第一个。
+type magpieClientIP string
+
+func (c *magpieClientIP) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		*c = magpieClientIP(strings.TrimSpace(s))
+		return nil
+	}
+	var arr []string
+	if err := json.Unmarshal(b, &arr); err == nil {
+		if len(arr) > 0 {
+			*c = magpieClientIP(strings.TrimSpace(arr[0]))
+		}
+		return nil
+	}
+	*c = ""
+	return nil
 }
 
 func (s *server) magpieAccess() []AccessRecord {
@@ -59,7 +81,7 @@ func (s *server) magpieAccess() []AccessRecord {
 	}
 	byKey := map[string]*agg{}
 	for _, row := range rows {
-		ip := strings.TrimSpace(row.ClientIP)
+		ip := strings.TrimSpace(string(row.ClientIP))
 		if ip == "" {
 			ip = "未知"
 		}
@@ -67,7 +89,9 @@ func (s *server) magpieAccess() []AccessRecord {
 		if agent == "" {
 			agent = "unknown"
 		}
-		key := ip + "\x00" + agent
+		// 按 agent 优先聚合：magpie 网关不信任转发头，client_ip 恒为回环地址
+		// （127.0.0.1 或反代地址），按 IP 分组永远只有一条；真正区分客户端靠 agent 字段。
+		key := agent + "\x00" + ip
 		a, ok := byKey[key]
 		if !ok {
 			a = &agg{rec: AccessRecord{

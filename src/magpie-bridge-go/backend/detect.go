@@ -92,7 +92,8 @@ func detectMagpieDataDir() string {
 }
 
 func looksLikeMagpieData(dir string) bool {
-	for _, name := range []string{"settings.json", "providers.json", "gateway.json"} {
+	// usage.jsonl 也作为判定依据：有些部署里 settings.json 在别处，但调用日志就在这个目录。
+	for _, name := range []string{"settings.json", "providers.json", "gateway.json", "usage.jsonl"} {
 		if fi, err := os.Stat(filepath.Join(dir, name)); err == nil && !fi.IsDir() {
 			return true
 		}

@@ -22,6 +22,7 @@ import VersionCard from '@/components/overview/VersionCard.vue'
 import AccessCard from '@/components/overview/AccessCard.vue'
 import UsageCard from '@/components/overview/UsageCard.vue'
 import QuotaCard from '@/components/overview/QuotaCard.vue'
+import type { Settings } from '@/api'
 
 const { t } = useI18n()
 const toast = useToastStore()
@@ -32,6 +33,7 @@ const quotas = ref<Quota[]>([])
 const requests = ref<RequestRow[]>([])
 const access = ref<AccessRecord[]>([])
 const update = ref<UpdateInfo | null>(null)
+const settings = ref<Settings | null>(null)
 
 const loading = ref(true)
 const checking = ref(false)
@@ -39,6 +41,14 @@ const busy = ref(false)
 
 const confirmKind = ref<'stop' | 'restart' | null>(null)
 const confirmVisible = ref(false)
+
+// 「标签页进入」打开 magpie 网页：它已经在控制台的反代子路径下（同 origin），
+// 桌面浏览器直接新标签打开即可，不涉及跨入口凭据。
+function openMagpieEntry() {
+  const url = settings.value?.magpieWebUrl
+  if (!url) return
+  window.open(url, '_blank', 'noopener')
+}
 
 async function loadOverview() {
   try {
@@ -49,6 +59,7 @@ async function loadOverview() {
     requests.value = data.requests ?? []
     access.value = data.access ?? []
     update.value = data.update ?? null
+    settings.value = data.settings ?? null
   } catch (e) {
     toast.show((e as Error).message || t('common_network_error'), 'error')
   } finally {
@@ -156,17 +167,20 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="px-4 sm:px-8 pt-3 sm:pt-4 pb-8 sm:pb-12 max-w-6xl mx-auto">
-    <PageHeader :title="t('nav_overview')" :icon="icons.overview" sticky />
+    <PageHeader :title="t('nav_overview')" :icon="icons.overview" sticky>
+      <button
+        v-if="settings?.magpieWebUrl"
+        class="g-btn-secondary h-8 px-3 text-xs"
+        @click="openMagpieEntry">
+        {{ t('overview_enter') }}
+      </button>
+    </PageHeader>
 
-    <!-- 两列各自独立堆叠：左列变高不会把右列卡片拉出空白 -->
+    <!-- 两列各自独立堆叠：左列变高不会把右列卡片拉出空白。
+         服务 + 版本在左，用量 + 额度 + 访问在右，两列高度更接近，额度下方不再大片空白。 -->
     <div class="g-card-cols g-fade-in mt-3">
       <div class="g-card-col">
         <ServiceCard class="ov-order-service" :status="status" :busy="busy" @start="startMagpie" @stop="askStop" @restart="askRestart" />
-        <UsageCard class="ov-order-usage" :usage="usage" />
-        <!-- 访问记录放左列：右列版本 + 额度已经很高，放这里两列高度更接近 -->
-        <AccessCard class="ov-order-access" :records="access" :loading="loading" />
-      </div>
-      <div class="g-card-col">
         <VersionCard
           class="ov-order-version"
           :status="status"
@@ -174,7 +188,11 @@ onBeforeUnmount(() => {
           :checking="checking"
           @refresh="refreshUpdate"
           @changed="refreshStatus" />
+      </div>
+      <div class="g-card-col">
+        <UsageCard class="ov-order-usage" :usage="usage" />
         <QuotaCard class="ov-order-quota" :quotas="quotas" />
+        <AccessCard class="ov-order-access" :records="access" :loading="loading" />
       </div>
     </div>
 

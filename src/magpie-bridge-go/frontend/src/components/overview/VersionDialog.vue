@@ -162,6 +162,71 @@ const installLabel = computed(() => {
   return t('version_downloading', { version: s.version })
 })
 
+// 版本号按「点分数字」比较，与后端 compareVersions 一致；不是数字段时退回字符串比较。
+function compareVersions(a: string, b: string): number {
+  const pa = a.replace(/^v/, '').split('.').map((n) => parseInt(n, 10))
+  const pb = b.replace(/^v/, '').split('.').map((n) => parseInt(n, 10))
+  const len = Math.max(pa.length, pb.length)
+  for (let i = 0; i < len; i++) {
+    const x = pa[i] ?? 0
+    const y = pb[i] ?? 0
+    if (x !== y) return x - y
+  }
+  return 0
+}
+
+interface VersionRow {
+  version: string
+  installed: boolean
+  active: boolean
+  sizeBytes: number
+  installedAt: string
+  published: string
+  isLatest: boolean
+}
+
+// 单一版本列表：把「可下载」（remote，含 installed 标记）与「已安装」（本地独有、
+// 远端列表里没有的）合并成一张表，按版本号降序。这对应 opencode 控制台的版本弹窗样式，
+// 不再分「已安装 / 可下载」两段。
+const rows = computed<VersionRow[]>(() => {
+  const d = data.value
+  if (!d) return []
+  const m = new Map<string, VersionRow>()
+  for (const v of d.remote) {
+    m.set(v.version, {
+      version: v.version,
+      installed: v.installed,
+      active: false,
+      sizeBytes: v.sizeBytes,
+      installedAt: '',
+      published: v.published,
+      isLatest: v.version === d.latest
+    })
+  }
+  for (const v of d.installed) {
+    const r = m.get(v.version)
+    if (r) {
+      r.installed = true
+      r.active = v.active
+      r.sizeBytes = v.sizeBytes
+      r.installedAt = v.installedAt
+    } else {
+      m.set(v.version, {
+        version: v.version,
+        installed: true,
+        active: v.active,
+        sizeBytes: v.sizeBytes,
+        installedAt: v.installedAt,
+        published: '',
+        isLatest: false
+      })
+    }
+  }
+  const list = [...m.values()]
+  list.sort((a, b) => compareVersions(b.version, a.version))
+  return list
+})
+
 watch(
   () => props.visible,
   (v) => {
@@ -170,8 +235,23 @@ watch(
       return
     }
     needRestart.value = false
-    void load().then(() => {
-      if (props.initialInstall) void installVersion(props.initialInstall)
+    void load().then(async () => {
+      if (props.initialInstall) {
+        void installVersion(props.initialInstall)
+        return
+      }
+      // 恢复进行中的下载：用户推出再进，后端 installJob 可能还在跑。
+      // 这里主动问一次状态，若正在下载就续上轮询与进度条，而不是傻等下一次点下载被 409 拦。
+      try {
+        const st = await api.installStatus()
+        if (st.running) {
+          install.value = st
+          busyVersion.value = st.version
+          startPolling()
+        }
+      } catch {
+        /* 后端无进行中的任务时忽略 */
+      }
     })
   }
 )
@@ -247,11 +327,10 @@ onBeforeUnmount(stopPolling)
           <p v-if="loading && !data" class="text-sm text-ink-soft py-6 text-center">{{ t('common_loading') }}</p>
 
           <template v-else-if="data">
-            <h4 class="text-xs font-semibold text-ink-soft uppercase tracking-wide">{{ t('version_installed_section') }}</h4>
-            <p v-if="data.installed.length === 0" class="text-sm text-ink-soft mt-2">{{ t('version_empty_installed') }}</p>
-            <ul v-else class="mt-2 flex flex-col gap-2">
+            <p v-if="rows.length === 0" class="text-sm text-ink-soft py-6 text-center">{{ t('version_empty_remote') }}</p>
+            <ul v-else class="flex flex-col gap-2">
               <li
-                v-for="v in data.installed"
+                v-for="v in rows"
                 :key="v.version"
                 class="rounded-xl border border-line dark:border-[#2A2A32] px-3 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5"
               >
@@ -260,48 +339,43 @@ onBeforeUnmount(stopPolling)
                   v-if="v.active"
                   class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-brand/10 text-brand"
                 >{{ t('version_active') }}</span>
-                <span class="text-xs text-ink-faint">{{ formatBytes(v.sizeBytes) }}</span>
-                <span class="text-xs text-ink-faint hidden sm:inline">{{ t('version_installed_at', { time: formatDateTime(v.installedAt) }) }}</span>
-                <span class="ml-auto flex items-center gap-2">
-                  <button
-                    v-if="!v.active"
-                    class="g-btn-secondary !h-8 !px-3 !text-xs"
-                    :disabled="!!busyVersion"
-                    @click="activate(v.version)"
-                  >{{ t('version_use') }}</button>
-                  <button
-                    v-if="!v.active"
-                    class="g-btn-ghost !h-8 !px-3 !text-xs text-danger-ink"
-                    :disabled="!!busyVersion"
-                    @click="askDelete(v.version)"
-                  >{{ t('version_delete') }}</button>
-                </span>
-              </li>
-            </ul>
-
-            <h4 class="text-xs font-semibold text-ink-soft uppercase tracking-wide mt-5">{{ t('version_remote_section') }}</h4>
-            <p v-if="data.remote.length === 0" class="text-sm text-ink-soft mt-2">{{ t('version_empty_remote') }}</p>
-            <ul v-else class="mt-2 flex flex-col gap-2">
-              <li
-                v-for="v in data.remote"
-                :key="v.version"
-                class="rounded-xl border border-line dark:border-[#2A2A32] px-3 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5"
-              >
-                <span class="font-mono text-sm font-semibold">{{ v.version }}</span>
                 <span
-                  v-if="v.version === data.latest"
+                  v-else-if="v.installed"
+                  class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-black/[0.05] dark:bg-white/[0.08] text-ink-soft"
+                >{{ t('version_installed_badge') }}</span>
+                <span
+                  v-if="v.isLatest"
                   class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-brand/10 text-brand"
                 >{{ t('version_latest_badge') }}</span>
                 <span class="text-xs text-ink-faint">{{ formatBytes(v.sizeBytes) }}</span>
-                <span class="text-xs text-ink-faint hidden sm:inline">{{ t('version_published', { time: formatDateTime(v.published) }) }}</span>
-                <span class="ml-auto">
-                  <span v-if="v.installed" class="text-xs text-ink-faint">{{ t('version_installed_badge') }}</span>
-                  <button
-                    v-else
-                    class="g-btn-secondary !h-8 !px-3 !text-xs"
-                    :disabled="!!busyVersion"
-                    @click="installVersion(v.version)"
-                  >{{ t('version_install') }}</button>
+                <span v-if="v.installed && v.installedAt" class="text-xs text-ink-faint hidden sm:inline">{{ t('version_installed_at', { time: formatDateTime(v.installedAt) }) }}</span>
+                <span v-else-if="v.published" class="text-xs text-ink-faint hidden sm:inline">{{ t('version_published', { time: formatDateTime(v.published) }) }}</span>
+
+                <span class="ml-auto flex items-center gap-2">
+                  <!-- 安装中：显示进度，取消交给后端单例；不提供删除，避免与下载冲突 -->
+                  <template v-if="busyVersion === v.version && install?.running">
+                    <span class="font-mono text-xs text-ink-soft">{{ progressPct }}%</span>
+                  </template>
+                  <template v-else>
+                    <button
+                      v-if="!v.installed"
+                      class="g-btn-secondary !h-8 !px-3 !text-xs"
+                      :disabled="!!busyVersion"
+                      @click="installVersion(v.version)"
+                    >{{ t('version_install') }}</button>
+                    <button
+                      v-if="v.installed && !v.active"
+                      class="g-btn-secondary !h-8 !px-3 !text-xs"
+                      :disabled="!!busyVersion"
+                      @click="activate(v.version)"
+                    >{{ t('version_use') }}</button>
+                    <button
+                      v-if="v.installed && !v.active"
+                      class="g-btn-ghost !h-8 !px-3 !text-xs text-danger-ink"
+                      :disabled="!!busyVersion"
+                      @click="askDelete(v.version)"
+                    >{{ t('version_delete') }}</button>
+                  </template>
                 </span>
               </li>
             </ul>
