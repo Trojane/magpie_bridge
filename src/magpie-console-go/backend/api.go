@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 )
 
@@ -59,6 +61,9 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
 	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
 
+	// 平台注入的运行时信息（应用名）：飞牛网页授权页 /app-auth/pick-user-file 必须带 appName
+	mux.HandleFunc("GET /api/runtime", s.handleRuntime)
+
 	mux.HandleFunc("GET /api/directories", s.handleDirectories)
 	mux.HandleFunc("POST /api/directories", s.handleDirectoryAdd)
 	mux.HandleFunc("DELETE /api/directories/{id}", s.handleDirectoryRemove)
@@ -93,6 +98,15 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"version": consoleVersion,
 		"time":    time.Now().Format(time.RFC3339),
 	})
+}
+
+func (s *server) handleRuntime(w http.ResponseWriter, r *http.Request) {
+	appName := strings.TrimSpace(os.Getenv("TRIM_APPNAME"))
+	if appName == "" {
+		// 没有平台注入（本地开发 / 直接跑二进制）：与 fpk manifest 的 appname 保持一致
+		appName = "magpieconsole"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"appName": appName})
 }
 
 // ---------- 通用小工具 ----------

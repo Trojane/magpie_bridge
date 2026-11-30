@@ -13,6 +13,7 @@
     "check": "npm run typecheck && npm run lint && npm run test"
   },
   "dependencies": {
+    "@trimjs/web-app": "^0.5.0",
     "pinia": "^4.1.0",
     "vue": "^3.5.46",
     "vue-router": "^5.5.3"

@@ -2,7 +2,12 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
+import { primeTrimApp } from './utils/trimApp'
 import './style.css'
+
+// 飞牛宿主桥接必须在页面加载时握手：桌面 / App 只在窗口打开后的 60 秒内应答，
+// 等到用户点「选择目录」再握手就永远等不到应答（见 utils/trimApp.ts）。
+primeTrimApp()
 
 // ===== 懒加载 chunk 失效兜底 =====
 //

@@ -310,6 +310,9 @@ export const api = {
     request<{ ok: boolean; version: string; needRestart: boolean }>('POST', 'api/versions/activate', { version }),
   deleteVersion: (version: string) =>
     request<{ ok: boolean }>('DELETE', `api/versions/${encodeURIComponent(version)}`),
+
+  /** 运行时信息：平台注入的应用名等（目录授权页必须带 appName）。 */
+  runtime: () => request<{ appName: string }>('GET', 'api/runtime'),
 }
 
 /** SSE 地址：带上部署前缀，EventSource 才能连对。 */

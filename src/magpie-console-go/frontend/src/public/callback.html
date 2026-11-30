@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>…</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #111115;
+        color: #fff;
+        font: 14px/1.6 system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <span id="msg">…</span>
+    <script>
+      // 飞牛「独立 Web」目录授权的回跳页（见 src/utils/fnosAuth.ts）。
+      //
+      // 顶层浏览器里没有宿主可以桥接，授权页只能用 window.open 打开；平台选完目录后把结果放在
+      // query 里回到这个页面，由它解析后用 postMessage 交还给打开它的控制台窗口，然后自己关闭。
+      //
+      // 不引入 @trimjs/web-app（官方示例用它解析回调，但那要在回跳页再走一次 CDN importmap）：
+      // 平台回跳的参数格式是固定的，直接读 query 更稳，也不受外网 / CDN 可达性影响。
+      (function () {
+        var msg = document.getElementById('msg')
+        var origin = location.origin
+        var result = null
+        var q = new URLSearchParams(location.search)
+        var status = q.get('status')
+        var path = []
+        var raw = q.get('path')
+        if (raw) {
+          try {
+            var parsed = JSON.parse(raw)
+            if (Array.isArray(parsed)) {
+              path = parsed.filter(function (item) {
+                return typeof item === 'string' && item !== ''
+              })
+            }
+          } catch (e) {
+            /* path 不是合法 JSON：按没有路径处理 */
+          }
+        }
+        result = {
+          status: status === 'success' || status === 'cancel' ? status : 'error',
+          error: q.get('error') || undefined,
+          method: q.get('method') || undefined,
+          appName: q.get('appName') || undefined,
+          state: q.get('state') || undefined,
+          path: path,
+        }
+
+        function finish() {
+          try {
+            if (window.opener && !window.opener.closed) {
+              window.opener.postMessage({ type: 'magpieconsole:auth-result', result: result }, origin)
+            }
+          } catch (e) {
+            /* opener 已关闭或跨源：结果无处投递，页面照常关闭 */
+          }
+          setTimeout(function () {
+            window.close()
+          }, 600)
+        }
+
+        msg.textContent = result.status === 'success' ? '已完成' : result.status === 'cancel' ? '已取消' : '授权失败'
+        finish()
+      })()
+    </script>
+  </body>
+</html>

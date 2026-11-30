@@ -3,6 +3,11 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { useToastStore } from '@/stores/toast'
 import { icons } from '@/utils/icons'
+import {
+  consumeFnosAuthReturn,
+  onPickedFromCallback,
+  pickDirectory,
+} from '@/utils/directoryPicker'
 import { api, type Settings } from '@/api'
 import PageHeader from '@/components/PageHeader.vue'
 
@@ -42,6 +47,12 @@ const initial = ref('')
 
 const mirrorSelect = ref('')
 const mirrorCustom = ref('')
+
+// 备份目录默认走飞牛原生目录选择器（选目录的同时平台会把该目录授权给本应用，手填路径
+// 拿不到授权，控制台进程读写会 Permission denied）。没有宿主可桥接的环境（本地开发、
+// 直接用浏览器打开端口）可以切到手动输入。
+const backupDirManual = ref(false)
+const picking = ref(false)
 
 const dirty = computed(() => snapshot() !== initial.value)
 
@@ -112,7 +123,7 @@ async function load() {
   }
 }
 
-async function save() {
+async function save(successMessage?: string) {
   if (saving.value) return
   const port = Number(form.magpiePort)
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
@@ -129,7 +140,7 @@ async function save() {
     }
     const saved = await api.saveSettings(payload)
     fill(saved)
-    toast.show(t('settings_saved'), 'success')
+    toast.show(successMessage ?? t('settings_saved'), 'success')
   } catch (e) {
     toast.show(t('settings_save_failed', { error: (e as Error).message }), 'error')
   } finally {
@@ -137,7 +148,31 @@ async function save() {
   }
 }
 
-onMounted(load)
+/** 选好目录后写回表单并立即保存；保存会让后端把旧备份迁移到新目录。 */
+async function applyBackupDir(path: string | null) {
+  if (!path) return
+  if (path === form.backupDir.trim()) return
+  form.backupDir = path
+  await save(t('settings_backup_dir_picked', { path }))
+}
+
+async function chooseBackupDir() {
+  if (picking.value) return
+  picking.value = true
+  try {
+    await applyBackupDir(await pickDirectory())
+  } finally {
+    picking.value = false
+  }
+}
+
+onMounted(async () => {
+  // 独立 Web 的弹窗通路：授权页经 callback.html 用 postMessage 回传结果
+  window.addEventListener('message', onPickedFromCallback(applyBackupDir))
+  await load()
+  // 飞牛 App < 1.38.0 的同窗口跳转通路：授权完成后整页回到设置页，先加载配置再消费 query
+  await applyBackupDir(consumeFnosAuthReturn())
+})
 </script>
 
 <template>
@@ -145,7 +180,7 @@ onMounted(load)
     <PageHeader :title="t('nav_settings')" :icon="icons.settings" sticky>
       <div class="flex items-center gap-2">
         <span v-if="dirty" class="text-[11px] text-warning-ink hidden sm:inline">{{ t('settings_unsaved') }}</span>
-        <button class="g-btn-primary h-8 px-3 text-xs" :disabled="saving || !dirty" @click="save">
+        <button class="g-btn-primary h-8 px-3 text-xs" :disabled="saving || !dirty" @click="save()">
           {{ saving ? t('common_loading') : t('settings_save') }}
         </button>
       </div>
@@ -216,11 +251,48 @@ onMounted(load)
             <input v-model="form.magpieLogFile" class="g-input w-full mt-1 font-mono text-xs" />
             <span class="text-[11px] text-ink-faint mt-1 block">{{ t('settings_magpie_log_file_hint') }}</span>
           </label>
-          <label class="block">
+          <div class="block">
             <span class="text-xs text-ink-soft">{{ t('settings_backup_dir') }}</span>
-            <input v-model="form.backupDir" class="g-input w-full mt-1 font-mono text-xs" />
-            <span class="text-[11px] text-ink-faint mt-1 block">{{ t('settings_backup_dir_hint') }}</span>
-          </label>
+            <div class="flex mt-1">
+              <input
+                v-if="backupDirManual"
+                v-model="form.backupDir"
+                class="g-input w-full font-mono text-xs"
+              />
+              <template v-else>
+                <input
+                  :value="form.backupDir || '—'"
+                  readonly
+                  class="g-input w-full font-mono text-xs cursor-pointer"
+                  :title="t('settings_backup_dir_pick')"
+                  @click="chooseBackupDir"
+                />
+                <button
+                  type="button"
+                  class="g-btn-secondary ml-2 shrink-0 px-3 text-xs"
+                  :disabled="picking"
+                  @click="chooseBackupDir"
+                >
+                  {{ picking ? t('common_loading') : t('settings_backup_dir_pick') }}
+                </button>
+              </template>
+            </div>
+            <span class="text-[11px] text-ink-faint mt-1 block">
+              {{ t('settings_backup_dir_hint') }}
+              <a
+                v-if="backupDirManual"
+                href="#"
+                class="text-brand hover:underline"
+                @click.prevent="backupDirManual = false"
+              >{{ t('settings_backup_dir_use_picker') }}</a>
+              <a
+                v-else
+                href="#"
+                class="text-brand hover:underline"
+                @click.prevent="backupDirManual = true"
+              >{{ t('settings_backup_dir_manual') }}</a>
+            </span>
+          </div>
           <label class="block">
             <span class="text-xs text-ink-soft">{{ t('settings_data_dir') }}</span>
             <input :value="form.dataDir" readonly class="g-input w-full mt-1 font-mono text-xs opacity-70" />
