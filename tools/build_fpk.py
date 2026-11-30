@@ -82,6 +82,19 @@ for entry_name, entry in UI_ENTRIES.items():
             "但 cmd/main 没有把 $APPDIR/" + sock + " 作为 unix socket 传给后端"
             "（飞牛网关会返回 Bad Gateway）"
         )
+    # 每个入口都引用了 icon "images/xxx-{0}.png"，飞牛会在 {0} 处填 64 或 256。
+    # 两个尺寸都必须存在，否则桌面图标/缩略图缺图。
+    icon_tpl = entry.get("icon", "")
+    if icon_tpl and "{0}" in icon_tpl:
+        # 模板形如 "images/icon-magpie-{0}.png"；去掉 images/ 前缀与 {0}，剩 "icon-magpie-"。
+        stem = icon_tpl.split("/")[-1].replace("{0}", "").removesuffix(".png").removesuffix("-")
+        for size in ("64", "256"):
+            icon_path = os.path.join(ROOT, "app", "ui", "images", f"{stem}-{size}.png")
+            if not os.path.isfile(icon_path):
+                sys.exit(
+                    f"自检失败：{entry_name} 的 icon 模板 {icon_tpl} 缺少 "
+                    f"app/ui/images/{stem}-{size}.png"
+                )
 launch = (re.search(r"^desktop_applaunchname=(.+)$", manifest_text, re.M) or [None, ""])[1].strip()
 if launch and UI_ENTRIES and launch not in UI_ENTRIES:
     sys.exit(f"自检失败：desktop_applaunchname={launch} 不在 app/ui/config 的 .url 里")

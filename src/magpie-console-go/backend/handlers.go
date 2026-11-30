@@ -329,34 +329,31 @@ func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 设置 ----------
 
-// PublicSettings 是能安全下发给前端的配置（不含口令哈希、会话密钥）。
+// PublicSettings 是能安全下发给前端的配置。
 type PublicSettings struct {
-	MagpieURL     string     `json:"magpieUrl"`
-	MagpieKey     string     `json:"magpieKey"`
+	MagpiePort    int        `json:"magpiePort"`
 	MagpieBin     string     `json:"magpieBin"`
 	MagpieDataDir string     `json:"magpieDataDir"`
 	MagpieLogFile string     `json:"magpieLogFile"`
-	MagpieArgs    []string   `json:"magpieArgs"`
 	ManageMagpie  bool       `json:"manageMagpie"`
 	BackupDir     string     `json:"backupDir"`
 	WorkspaceDir  string     `json:"workspaceDir"`
-	ExtraDirs      []ExtraDir `json:"extraDirs"`
-	UpdateCheck    bool       `json:"updateCheck"`
-	GithubMirror   string     `json:"githubMirror"`
-	HttpProxy      string     `json:"httpProxy"`
-	ConsoleVersion string     `json:"consoleVersion"`
-	DataDir        string     `json:"dataDir"`
+	ExtraDirs     []ExtraDir `json:"extraDirs"`
+	UpdateCheck   bool       `json:"updateCheck"`
+	GithubMirror  string     `json:"githubMirror"`
+	HttpProxy     string     `json:"httpProxy"`
+	ConsoleVersion string    `json:"consoleVersion"`
+	DataDir       string     `json:"dataDir"`
+	MagpieWebURL  string     `json:"magpieWebUrl"`
 }
 
 func (s *server) publicSettings() PublicSettings {
 	cfg := s.store.Get()
 	return PublicSettings{
-		MagpieURL:      cfg.MagpieURL,
-		MagpieKey:      cfg.MagpieKey,
+		MagpiePort:     cfg.magpiePort(),
 		MagpieBin:      cfg.MagpieBin,
 		MagpieDataDir:  cfg.MagpieDataDir,
 		MagpieLogFile:  cfg.MagpieLogFile,
-		MagpieArgs:     cfg.MagpieArgs,
 		ManageMagpie:   cfg.ManageMagpie,
 		BackupDir:      cfg.BackupDir,
 		WorkspaceDir:   cfg.WorkspaceDir,
@@ -366,6 +363,7 @@ func (s *server) publicSettings() PublicSettings {
 		HttpProxy:      cfg.HttpProxy,
 		ConsoleVersion: consoleVersion,
 		DataDir:        s.store.Dir(),
+		MagpieWebURL:   s.baseURL + magpieWebPath + "/",
 	}
 }
 
@@ -379,20 +377,16 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "请求格式不正确："+err.Error())
 		return
 	}
-	if body.MagpieURL != "" && !strings.HasPrefix(body.MagpieURL, "http") {
-		writeErr(w, http.StatusBadRequest, "magpie 地址必须以 http:// 或 https:// 开头")
+	if body.MagpiePort <= 0 || body.MagpiePort > 65535 {
+		writeErr(w, http.StatusBadRequest, "magpie 端口必须在 1-65535 之间")
 		return
 	}
 	oldCfg := s.store.Get()
 	_, err := s.store.Update(func(c *Config) error {
-		c.MagpieURL = strings.TrimRight(strings.TrimSpace(body.MagpieURL), "/")
-		c.MagpieKey = strings.TrimSpace(body.MagpieKey)
+		c.MagpiePort = body.MagpiePort
 		c.MagpieBin = expandPath(body.MagpieBin)
 		c.MagpieDataDir = expandPath(body.MagpieDataDir)
 		c.MagpieLogFile = expandPath(body.MagpieLogFile)
-		if len(body.MagpieArgs) > 0 {
-			c.MagpieArgs = body.MagpieArgs
-		}
 		c.ManageMagpie = body.ManageMagpie
 		if d := expandPath(body.BackupDir); d != "" {
 			c.BackupDir = d

@@ -23,12 +23,10 @@ const CUSTOM = '__custom__'
 const loading = ref(true)
 const saving = ref(false)
 const form = reactive<Settings>({
-  magpieUrl: '',
-  magpieKey: '',
+  magpiePort: 3425,
   magpieBin: '',
   magpieDataDir: '',
   magpieLogFile: '',
-  magpieArgs: [],
   manageMagpie: true,
   backupDir: '',
   workspaceDir: '',
@@ -37,12 +35,10 @@ const form = reactive<Settings>({
   githubMirror: '',
   httpProxy: '',
   consoleVersion: '',
-  dataDir: ''
+  dataDir: '',
+  magpieWebUrl: ''
 })
 const initial = ref('')
-
-// 启动参数在界面上按「一行一个」编辑，比逗号分隔更不容易出错。
-const argsText = ref('')
 
 const mirrorSelect = ref('')
 const mirrorCustom = ref('')
@@ -51,15 +47,10 @@ const dirty = computed(() => snapshot() !== initial.value)
 
 function snapshot(): string {
   return JSON.stringify({
-    magpieUrl: form.magpieUrl.trim(),
-    magpieKey: form.magpieKey.trim(),
+    magpiePort: Number(form.magpiePort) || 0,
     magpieBin: form.magpieBin.trim(),
     magpieDataDir: form.magpieDataDir.trim(),
     magpieLogFile: form.magpieLogFile.trim(),
-    args: argsText.value
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean),
     manageMagpie: form.manageMagpie,
     backupDir: form.backupDir.trim(),
     updateCheck: form.updateCheck,
@@ -92,8 +83,7 @@ watch(mirrorCustom, (v) => {
 })
 
 function fill(s: Settings) {
-  form.magpieUrl = s.magpieUrl || ''
-  form.magpieKey = s.magpieKey || ''
+  form.magpiePort = s.magpiePort || 3425
   form.magpieBin = s.magpieBin || ''
   form.magpieDataDir = s.magpieDataDir || ''
   form.magpieLogFile = s.magpieLogFile || ''
@@ -105,8 +95,8 @@ function fill(s: Settings) {
   form.httpProxy = s.httpProxy || ''
   form.consoleVersion = s.consoleVersion || ''
   form.dataDir = s.dataDir || ''
+  form.magpieWebUrl = s.magpieWebUrl || ''
   form.extraDirs = s.extraDirs || []
-  argsText.value = (s.magpieArgs || []).join('\n')
   syncMirrorSelect(form.githubMirror)
   initial.value = snapshot()
 }
@@ -124,16 +114,18 @@ async function load() {
 
 async function save() {
   if (saving.value) return
+  const port = Number(form.magpiePort)
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    toast.show(t('settings_port_invalid'), 'error')
+    return
+  }
   saving.value = true
   try {
     const payload: Settings = {
       ...form,
+      magpiePort: port,
       githubMirror: form.githubMirror.trim(),
-      httpProxy: form.httpProxy.trim(),
-      magpieArgs: argsText.value
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean)
+      httpProxy: form.httpProxy.trim()
     }
     const saved = await api.saveSettings(payload)
     fill(saved)
@@ -167,16 +159,25 @@ onMounted(load)
         <h2 class="font-display text-base font-semibold text-ink dark:text-white">{{ t('settings_section_connection') }}</h2>
         <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
           <label class="block">
-            <span class="text-xs text-ink-soft">{{ t('settings_magpie_url') }}</span>
-            <input v-model="form.magpieUrl" class="g-input w-full mt-1 font-mono text-xs" placeholder="http://127.0.0.1:3425" />
-            <span class="text-[11px] text-ink-faint mt-1 block">{{ t('settings_magpie_url_hint') }}</span>
-          </label>
-          <label class="block">
-            <span class="text-xs text-ink-soft">{{ t('settings_magpie_key') }}</span>
-            <input v-model="form.magpieKey" type="password" class="g-input w-full mt-1 font-mono text-xs" autocomplete="off" />
-            <span class="text-[11px] text-ink-faint mt-1 block">{{ t('settings_magpie_key_hint') }}</span>
+            <span class="text-xs text-ink-soft">{{ t('settings_magpie_port') }}</span>
+            <input
+              v-model.number="form.magpiePort"
+              type="number"
+              min="1"
+              max="65535"
+              inputmode="numeric"
+              class="g-input w-full mt-1 font-mono text-xs"
+              placeholder="3425"
+            />
+            <span class="text-[11px] text-ink-faint mt-1 block">{{ t('settings_magpie_port_hint') }}</span>
           </label>
         </div>
+        <p v-if="form.magpieWebUrl" class="text-[11px] text-ink-faint mt-3">
+          {{ t('settings_magpie_web') }}:
+          <a :href="form.magpieWebUrl" target="_blank" rel="noopener" class="text-brand hover:underline font-mono">
+            {{ t('settings_magpie_web_open') }}
+          </a>
+        </p>
       </section>
 
       <!-- magpie 进程 -->
@@ -191,18 +192,14 @@ onMounted(load)
           </span>
         </label>
 
-        <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="mt-4">
           <label class="block">
             <span class="text-xs text-ink-soft">{{ t('settings_magpie_bin') }}</span>
             <input v-model="form.magpieBin" class="g-input w-full mt-1 font-mono text-xs" />
             <span class="text-[11px] text-ink-faint mt-1 block">{{ t('settings_magpie_bin_hint') }}</span>
           </label>
-          <label class="block">
-            <span class="text-xs text-ink-soft">{{ t('settings_magpie_args') }}</span>
-            <textarea v-model="argsText" rows="4" class="g-input w-full mt-1 font-mono text-xs leading-5"></textarea>
-            <span class="text-[11px] text-ink-faint mt-1 block">{{ t('settings_magpie_args_hint') }}</span>
-          </label>
         </div>
+        <p class="text-[11px] text-ink-faint mt-3">{{ t('settings_magpie_args_note') }}</p>
       </section>
 
       <!-- 路径 -->

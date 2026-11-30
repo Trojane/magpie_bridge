@@ -78,6 +78,10 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /api/versions/activate", s.handleVersionActivate)
 	mux.HandleFunc("DELETE /api/versions/{version}", s.handleVersionDelete)
 
+	// ---- magpie 自己的网页界面（挂在 <base>/magpie/） ----
+	// 必须注册在 "/" 之前，Go 1.22 的 mux 按最具体的模式匹配，这里显式声明更清楚。
+	mux.Handle(magpieWebPath+"/", s.magpieWebHandler())
+
 	// ---- 前端静态资源 ----
 	mux.Handle("/", s.spaHandler())
 	return mux

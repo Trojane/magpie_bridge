@@ -31,8 +31,8 @@ type MagpieStatus struct {
 	Window    bool       `json:"window"`
 	Models    int        `json:"models"`
 	MCPHub    bool       `json:"mcpHub"`
-	Addr      string     `json:"addr"`
-	URL       string     `json:"url"`
+	Port      int        `json:"port"`      // magpie 网关端口
+	WebURL    string     `json:"webUrl"`    // magpie 自己的网页界面（控制台内嵌的子路径）
 	StartedAt *time.Time `json:"startedAt"`
 	UptimeSec int64      `json:"uptimeSec"`
 	Error     string     `json:"error,omitempty"`
@@ -96,8 +96,12 @@ func (m *MagpieManager) subscribe() (chan struct{}, func()) {
 // Status 汇总当前状态。先走 HTTP 探活（最可靠），失败再看进程表。
 func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
 	cfg := m.store.Get()
+	m.mu.Lock()
+	managed := m.cmd != nil && m.cmd.Process != nil
+	m.mu.Unlock()
 	st := MagpieStatus{
-		URL:              cfg.MagpieURL,
+		Port:             cfg.magpiePort(),
+		Managed:          managed,
 		ConsolePID:       os.Getpid(),
 		ConsoleUptimeSec: int64(time.Since(m.consoleStart).Seconds()),
 		ConsoleVersion:   consoleVersion,
@@ -117,7 +121,6 @@ func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
 		st.Window = info.Window
 		st.Models = info.Models
 		st.MCPHub = info.MCPHub
-		st.Addr = cfg.MagpieURL
 		if t := procStartTime(info.PID); !t.IsZero() {
 			up := time.Since(t)
 			st.StartedAt = &t
@@ -146,13 +149,16 @@ func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
 }
 
 // magpieEnv 是控制台拉起 magpie 时额外注入的环境变量：
-// MAGPIE_CONFIG 指到控制台看到的数据目录，MAGPIE_WEB_KEY 让 magpie 网页版
-// 用固定密钥（否则每次重启换 key，用户存的链接就失效了）。
+// MAGPIE_CONFIG 指到控制台看到的数据目录；MAGPIE_ADDR 把「网关」绑到用户
+// 设置的端口（回环，免密）；MAGPIE_WEB_KEY 让 magpie 网页版用固定密钥
+// （否则每次重启换 key，控制台反代时带不上 cookie）。
 func magpieEnv(cfg Config) []string {
-	env := make([]string, 0, 2)
+	env := make([]string, 0, 3)
 	if cfg.MagpieDataDir != "" {
 		env = append(env, "MAGPIE_CONFIG="+cfg.MagpieDataDir)
 	}
+	// 网关端口与网页端口是分开的：MAGPIE_ADDR 指定网关，--addr 指定网页。
+	env = append(env, "MAGPIE_ADDR="+cfg.magpieAddr())
 	if cfg.MagpieKey != "" {
 		env = append(env, "MAGPIE_WEB_KEY="+cfg.MagpieKey)
 	}
@@ -178,10 +184,9 @@ func (m *MagpieManager) Start() error {
 	if fi, err := os.Stat(bin); err != nil || fi.IsDir() {
 		return fmt.Errorf("magpie 可执行文件不存在：%s", bin)
 	}
-	args := cfg.MagpieArgs
-	if len(args) == 0 {
-		args = []string{"web", "--no-open", "--addr", "127.0.0.1:3425"}
-	}
+	// 启动参数由端口推导：用户在设置里改了端口，这里必须跟着变，
+	// 否则 magpie 仍然监听旧端口，而控制台去新端口探活，概览页就一直是「已停止」。
+	args := cfg.magpieArgs()
 	// 先探一次 --version：可执行文件起不来（缺动态库、架构不符）时能立刻
 	// 把真正的原因（比如 libwebkit2gtk-4.1.so.0 not found）报给用户，
 	// 而不是先回「已启动」再让进程悄悄退出。

@@ -15,7 +15,6 @@ import (
 // 控制台自己不发推理请求，只读状态类接口（usage / quotas / accounts / models / trace）。
 type MagpieClient struct {
 	base  string
-	key   string
 	http  *http.Client
 	store *ConfigStore
 }
@@ -23,18 +22,15 @@ type MagpieClient struct {
 func newMagpieClient(store *ConfigStore) *MagpieClient {
 	cfg := store.Get()
 	return &MagpieClient{
-		base:  cfg.MagpieURL,
-		key:   cfg.MagpieKey,
+		base:  cfg.magpieURL(),
 		store: store,
 		http:  &http.Client{Timeout: 20 * time.Second},
 	}
 }
 
-// refresh 在每次请求前重新读配置，这样设置页改完地址/密钥立刻生效，不用重启。
+// refresh 在每次请求前重新读配置，这样设置页改完端口立刻生效，不用重启。
 func (c *MagpieClient) refresh() {
-	cfg := c.store.Get()
-	c.base = cfg.MagpieURL
-	c.key = cfg.MagpieKey
+	c.base = c.store.Get().magpieURL()
 }
 
 func (c *MagpieClient) do(ctx context.Context, method, path string, out any) error {
@@ -44,10 +40,9 @@ func (c *MagpieClient) do(ctx context.Context, method, path string, out any) err
 	if err != nil {
 		return err
 	}
-	if c.key != "" {
-		// magpie 的网关密钥接受 Bearer；本地回环通常不需要。
-		req.Header.Set("Authorization", "Bearer "+c.key)
-	}
+	// 回环网关免密：magpie 对 127.0.0.1 的请求不要求网关密钥，带上一个
+	// 不是网关密钥的 key（比如 MAGPIE_WEB_KEY）反而会被判 401。所以这里
+	// 什么都不带。
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -59,7 +54,7 @@ func (c *MagpieClient) do(ctx context.Context, method, path string, out any) err
 		return err
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("magpie 拒绝了访问（%d）：请检查网关密钥", resp.StatusCode)
+		return fmt.Errorf("magpie 拒绝了访问（%d）：网关在回环上应是免密的，请检查 magpie 的网关鉴权配置", resp.StatusCode)
 	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("magpie 返回 %d：%s", resp.StatusCode, strings.TrimSpace(truncate(string(body), 300)))
@@ -272,9 +267,6 @@ func (c *MagpieClient) Statusline(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if c.key != "" {
-		req.Header.Set("Authorization", "Bearer "+c.key)
-	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("连接 magpie 失败: %w", err)
@@ -296,9 +288,6 @@ func (c *MagpieClient) Ping(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/", nil)
 	if err != nil {
 		return err
-	}
-	if c.key != "" {
-		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

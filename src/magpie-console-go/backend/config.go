@@ -9,12 +9,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const configVersion = 2
+const configVersion = 3
+
+// defaultMagpiePort 是 magpie 网关的默认端口。
+const defaultMagpiePort = 3425
 
 // ExtraDir 是用户在「目录」页手动添加的目录（用于备份与快捷打开）。
 type ExtraDir struct {
@@ -33,13 +37,20 @@ type Config struct {
 	ConfigVersion int `json:"configVersion"`
 
 	// magpie 网关
-	MagpieURL     string   `json:"magpieUrl"`     // 默认 http://127.0.0.1:3425
-	MagpieKey     string   `json:"magpieKey"`     // 可选：MAGPIE_WEB_KEY / gateway key
-	MagpieBin     string   `json:"magpieBin"`     // magpie 可执行文件路径
-	MagpieDataDir string   `json:"magpieDataDir"` // MAGPIE_CONFIG
-	MagpieLogFile string   `json:"magpieLogFile"`
-	MagpieArgs    []string `json:"magpieArgs"` // 启动参数，默认 web --no-open --addr 127.0.0.1:3425
-	ManageMagpie  bool     `json:"manageMagpie"`
+	//
+	// 只存端口，不存完整地址：控制台和 magpie 永远在同一台机器上，地址一定是
+	// 回环；把地址拆成「主机 + 端口」两个输入框只会让用户改了一个、另一个忘改，
+	// 然后概览页一直显示「已停止」。
+	//
+	// 端口是「网关」端口（agents 连的那个 /v1/* 服务）。magpie 的网页界面是
+	// 另一个端口（见 magpieWebPort），控制台只把它反代到 /magpie/ 子路径，
+	// 不暴露给用户。
+	MagpiePort    int    `json:"magpiePort"` // 网关端口，默认 3425
+	MagpieKey     string `json:"magpieKey"`  // 自动生成：只作 magpie 网页的 MAGPIE_WEB_KEY，网关回环免密不需要它
+	MagpieBin     string `json:"magpieBin"`  // magpie 可执行文件路径
+	MagpieDataDir string `json:"magpieDataDir"`
+	MagpieLogFile string `json:"magpieLogFile"`
+	ManageMagpie  bool   `json:"manageMagpie"`
 
 	// 目录
 	BackupDir    string     `json:"backupDir"`
@@ -131,8 +142,7 @@ func saveConfig(path string, cfg *Config) error {
 func defaultConfig() *Config {
 	cfg := &Config{
 		ConfigVersion: configVersion,
-		MagpieURL:     "http://127.0.0.1:3425",
-		MagpieArgs:    []string{"web", "--no-open", "--addr", "127.0.0.1:3425"},
+		MagpiePort:    defaultMagpiePort,
 		ManageMagpie:  true,
 		UpdateCheck:   true,
 	}
@@ -140,17 +150,63 @@ func defaultConfig() *Config {
 	return cfg
 }
 
+// magpieAddr 是 magpie 网关的监听地址，永远是本机回环。
+// 回环网关免密：magpie 对 127.0.0.1 上的请求不要求密钥，所以控制台访问它
+// 时不带 Authorization 头（带一个错的 key 反而会被判 401）。
+func (c Config) magpieAddr() string {
+	return "127.0.0.1:" + strconv.Itoa(c.magpiePort())
+}
+
+// magpieURL 是控制台访问 magpie 网关 API 用的基址。
+func (c Config) magpieURL() string {
+	return "http://" + c.magpieAddr()
+}
+
+// magpieWebPort 是 magpie 网页界面（magpie web 的 --addr）的端口。
+//
+// magpie web 是双端口：--addr 是网页 UI，MAGPIE_ADDR 是网关。两者不能相同
+// （实测同端口会 502）。控制台把网页反代到 /magpie/ 子路径，这个端口对用户
+// 不可见，固定取「网关端口 + 1」。
+func (c Config) magpieWebPort() int {
+	return c.magpiePort() + 1
+}
+
+// magpieWebAddr 是 magpie 网页界面的监听地址。
+func (c Config) magpieWebAddr() string {
+	return "127.0.0.1:" + strconv.Itoa(c.magpieWebPort())
+}
+
+// magpieWebURL 是控制台反代 magpie 网页界面时用的上游基址。
+func (c Config) magpieWebURL() string {
+	return "http://" + c.magpieWebAddr()
+}
+
+// magpieArgs 由端口推导启动参数：--addr 指向网页端口，网关端口由 MAGPIE_ADDR
+// 环境变量指定（见 magpie_manager.go 的 magpieEnv）。用户改端口后点启动，
+// 两个端口都会跟着变 —— 这是之前把 --addr 硬编码在可编辑参数里的直接后果。
+func (c Config) magpieArgs() []string {
+	return []string{"web", "--no-open", "--addr", c.magpieWebAddr()}
+}
+
+func (c Config) magpiePort() int {
+	if c.MagpiePort <= 0 || c.MagpiePort > 65535 {
+		return defaultMagpiePort
+	}
+	return c.MagpiePort
+}
+
 // applyDefaults 补齐空字段。老配置升级后新增的字段走这里，不需要迁移脚本。
 func (c *Config) applyDefaults() {
 	if c.ConfigVersion != configVersion {
 		c.ConfigVersion = configVersion
 	}
-	if c.MagpieURL == "" {
-		c.MagpieURL = "http://127.0.0.1:3425"
+	if c.MagpiePort <= 0 || c.MagpiePort > 65535 {
+		c.MagpiePort = defaultMagpiePort
 	}
-	c.MagpieURL = strings.TrimRight(c.MagpieURL, "/")
-	if len(c.MagpieArgs) == 0 {
-		c.MagpieArgs = []string{"web", "--no-open", "--addr", "127.0.0.1:3425"}
+	if c.MagpieKey == "" {
+		// 自动生成一个：它只作 magpie 网页界面的 MAGPIE_WEB_KEY，让「第二个图标」
+		// 打开 magpie 网页时不用再让用户去别处复制密钥。网关本身在回环上是免密的。
+		c.MagpieKey = randomHex(20)
 	}
 	if c.MagpieBin == "" {
 		c.MagpieBin = detectMagpieBin()

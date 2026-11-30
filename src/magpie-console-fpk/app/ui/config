@@ -10,6 +10,17 @@
       "allUsers": false,
       "gatewaySocket": "magpieconsole.sock",
       "gatewayPrefix": "/app/magpieconsole"
+    },
+    "magpieconsole.magpie": {
+      "title": "magpie",
+      "icon": "images/icon-magpie-{0}.png",
+      "type": "iframe",
+      "protocol": "http",
+      "port": "",
+      "url": "/app/magpieconsole/magpie/",
+      "allUsers": false,
+      "gatewaySocket": "magpieconsole.sock",
+      "gatewayPrefix": "/app/magpieconsole"
     }
   }
 }

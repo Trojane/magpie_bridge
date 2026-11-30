@@ -31,8 +31,8 @@
 
 ### 设置
 
-- **magpie 连接**：网关地址、访问密钥。
-- **magpie 进程**：是否允许控制台管理进程、可执行文件路径、启动参数（一行一个）。
+- **magpie 连接**：网关端口（1–65535，默认 3425）。控制台与 magpie 永远同机回环，不需要填 ip:端口，也不需要填密钥——magpie 网关绑定回环时本机请求免密。magpie 自己的网页界面有独立入口（见「技术架构」）。
+- **magpie 进程**：是否允许控制台管理进程、可执行文件路径。启动参数由端口自动派生，不再手填。
 - **路径**：magpie 数据目录、日志文件、备份目录、控制台数据目录（只读）。
 - **更新与网络**：GitHub 加速源（内置常用源 + 自定义）、网络代理（http / https / socks5）、是否自动检查 magpie 更新。
 - 页脚只显示鹊桥塔版本号。控制台没有账号体系：登录交给飞牛统一网关，直接访问时只监听 `127.0.0.1`。
@@ -76,7 +76,8 @@
 - **SSE 而不是轮询。** 后端推、前端收，省电且移动端更稳；响应头带 `X-Accel-Buffering: no`，否则飞牛网关 / nginx 会把事件攒成一批再发，表现为「要等 30 秒才出结果」。
 - **同时监听 TCP 与 unix socket。** 飞牛网关（`trim_http_cgi`）不连端口，而是连应用目录下的 `magpieconsole.sock`（由 `app/ui/config` 的 `gatewaySocket` 指定）。少一个监听，桌面点开就是 Bad Gateway，所以这两个名字必须一致，`tools/build_fpk.py` 里有对应的自检。
 - **前端零 UI 框架。** 只有 Vue + Tailwind，图标是内联 SVG（`src/utils/icons.ts`），没有图标库、没有组件库、没有 Web 字体，首屏 gzip 后约 60KB。
-- **不代理 magpie 自己的网页界面。** magpie 自带一个功能完整的网页版（`magpie web --addr 0.0.0.0:3425`，用 `MAGPIE_WEB_KEY` 或启动横幅里的 `?k=` 链接登录），管 providers、routing、plugins、sessions。鹊桥塔只负责「看状态、管版本、管目录备份、看日志」，两个界面各管一段，避免功能重复与版本耦合。
+- **两个桌面入口。** `app/ui/config` 声明了两个 `.url`：`magpieconsole.console`（鹊桥塔）与 `magpieconsole.magpie`（magpie 网页）。第二个入口把 magpie 自带的网页界面反代到 `/app/magpieconsole/magpie/`——注入 `<base>`、改写 HTML/JS/CSS 里的根绝对路径、注入 `?k=` cookie，让它在飞牛网关的子路径下也能用。magpie 网页管 providers / routing / plugins / sessions，鹊桥塔管「看状态、管版本、管目录备份、看日志」，各管一段。
+- **magpie 是双端口。** `--addr` 是网页 UI 端口，`MAGPIE_ADDR` 是网关端口。鹊桥塔启动 magpie 时注入 `MAGPIE_ADDR=127.0.0.1:<设置的端口>`，网页端口用「端口 + 1」；网关绑定回环时本机请求免密，所以控制台直连网关不发 Bearer 头。网页密钥（`MAGPIE_WEB_KEY`）只用于反代时注入 cookie，不暴露给用户。
 
 ### 目录结构
 
@@ -90,6 +91,7 @@ magpie-console/
 │   │   │   ├── handlers.go          各接口实现
 │   │   │   ├── magpie.go            magpie API 客户端
 │   │   │   ├── magpie_manager.go    进程探测与启停
+│   │   │   ├── magpieweb.go          magpie 网页子路径反代
 │   │   │   ├── logging.go           日志 ring buffer 与 magpie 日志 tail
 │   │   │   ├── magpie_access.go     访问 magpie 记录（读 usage.jsonl）与 SSE 封装
 │   │   │   ├── versions.go           magpie 版本下载 / 校验 / 切换

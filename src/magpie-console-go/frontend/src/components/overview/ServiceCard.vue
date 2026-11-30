@@ -69,9 +69,12 @@ const statusDot = computed(() => {
       <div class="min-w-0">
         <h2 class="font-display text-base font-semibold text-ink dark:text-white">{{ t('overview_service') }}</h2>
         <p class="text-xs text-ink-faint mt-1">
-          <span v-if="status && status.running" class="font-mono">{{ status.addr }}</span>
-          <span v-else-if="status?.error" class="break-all">{{ status.error }}</span>
-          <span v-else>{{ t('overview_subtitle') }}</span>
+          <span v-if="status?.port" class="font-mono">
+            {{ t('overview_port') }} {{ status.port }}
+          </span>
+          <span v-if="status?.port && status?.error" class="mx-1">·</span>
+          <span v-if="status?.error" class="break-all">{{ status.error }}</span>
+          <span v-if="!status?.port && !status?.error">{{ t('overview_subtitle') }}</span>
         </p>
       </div>
       <span class="g-status shrink-0">

@@ -69,8 +69,8 @@ export interface MagpieStatus {
   window: boolean
   models: number
   mcpHub: boolean
-  addr: string
-  url: string
+  port: number
+  webUrl: string
   startedAt: string | null
   uptimeSec: number
   error?: string
@@ -231,12 +231,10 @@ export interface OverviewPayload {
 }
 
 export interface Settings {
-  magpieUrl: string
-  magpieKey: string
+  magpiePort: number
   magpieBin: string
   magpieDataDir: string
   magpieLogFile: string
-  magpieArgs: string[]
   manageMagpie: boolean
   backupDir: string
   workspaceDir: string
@@ -246,6 +244,7 @@ export interface Settings {
   httpProxy: string
   consoleVersion: string
   dataDir: string
+  magpieWebUrl: string
 }
 
 export interface DirEntry {
