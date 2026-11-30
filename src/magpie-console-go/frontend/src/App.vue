@@ -5,10 +5,8 @@ import { useTheme } from '@/composables/useTheme'
 import { useI18n } from '@/composables/useI18n'
 import { useKeyboardInset } from '@/composables/useKeyboardInset'
 import Toast from '@/components/Toast.vue'
-import LoginView from '@/views/LoginView.vue'
 import router from './router'
 import { icons } from '@/utils/icons'
-import { api } from '@/api'
 
 const route = useRoute()
 const { t, locale, setLocale } = useI18n()
@@ -18,34 +16,7 @@ const { themeMode, cycleTheme } = useTheme()
 // 否则固定底栏会停在键盘背后（见 composable 内的说明）。
 useKeyboardInset()
 
-// ===== 登录态 =====
-// 控制台只有一个口令，登录后后端下发 HttpOnly 会话 cookie。
-// 这里在启动时问一次 /api/session；任何接口返回 401 都会把 authed 打回 false
-// （见 api/index.ts 派发的 mc:unauthorized 事件），避免出现「侧边栏还在、内容全是错误」的半死状态。
-const authed = ref(false)
-const checking = ref(true)
-const defaultPassword = ref(false)
-const consoleVersion = ref('')
-
-function applySession(s: { authenticated: boolean; defaultPassword: boolean; version: string }) {
-  authed.value = s.authenticated
-  defaultPassword.value = s.defaultPassword
-  consoleVersion.value = s.version
-}
-
-async function refreshSession() {
-  try {
-    applySession(await api.session())
-  } catch {
-    authed.value = false
-  } finally {
-    checking.value = false
-  }
-}
-
-function onUnauthorized() {
-  authed.value = false
-}
+// 控制台没有自己的登录页：飞牛统一网关负责鉴权，前端直接进主界面。
 
 // 侧边栏折叠状态。localStorage 在隐私模式 / 被禁用的 WebView 里连读都会抛错：
 // 这里必须兜住，否则 setup 阶段直接抛异常，整个控制台白屏。
@@ -89,12 +60,8 @@ const current = computed(() => {
 
 // 控制台 HTML 标题随子页面切换动态显示（只显示子页面标题，如“概览/设置”，无前缀）
 watch(
-  [current, () => locale.value, authed],
+  [current, () => locale.value],
   () => {
-    if (!authed.value) {
-      document.title = t('login_title')
-      return
-    }
     const item = nav.value.find((n) => n.name === current.value)
     document.title = item ? t(item.labelKey) : ''
   },
@@ -134,13 +101,7 @@ function cycleLanguage() {
 }
 const languageTitle = computed(() => t(locale.value === 'zh' ? 'lang_zh' : 'lang_en'))
 
-function onLoginSuccess() {
-  void refreshSession()
-}
-
 onMounted(() => {
-  void refreshSession()
-  window.addEventListener('mc:unauthorized', onUnauthorized)
   router.isReady().then(applyDefaultView, () => {})
 
   // 用 replace 切换子页面，URL 始终保持在 / 路径下；兜底处理浏览器后退/手势，
@@ -162,7 +123,6 @@ onMounted(() => {
   document.addEventListener('dragstart', blockDrag, true)
 
   onBeforeUnmount(() => {
-    window.removeEventListener('mc:unauthorized', onUnauthorized)
     window.removeEventListener('popstate', blockBack)
     document.removeEventListener('dragstart', blockDrag, true)
   })
@@ -173,19 +133,6 @@ onMounted(() => {
   <div class="min-h-screen bg-bg dark:bg-[#0B0B0F] text-ink dark:text-[#EDEDF0] transition-colors">
     <Toast />
 
-    <!-- 启动时先问一次会话，避免「先闪一下侧边栏再跳登录」 -->
-    <div v-if="checking" class="min-h-screen flex items-center justify-center">
-      <div class="w-6 h-6 rounded-full border-2 border-line dark:border-[#2A2A32] border-t-brand animate-spin"></div>
-    </div>
-
-    <LoginView
-      v-else-if="!authed"
-      :default-password="defaultPassword"
-      :console-version="consoleVersion"
-      @success="onLoginSuccess"
-    />
-
-    <template v-else>
       <!-- ===== 桌面端：左侧边栏 (md 及以上) =====
            浮动圆角面板（与页面留出边距），宽度在 w-16 / w-60 之间过渡折叠。
            折叠动效统一走「图标不动、文字用 max-w + opacity 收起」：
@@ -308,6 +255,5 @@ onMounted(() => {
       >
         <RouterView />
       </main>
-    </template>
   </div>
 </template>

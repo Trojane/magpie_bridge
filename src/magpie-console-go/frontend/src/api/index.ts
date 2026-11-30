@@ -52,11 +52,6 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     }
   }
   if (!resp.ok) {
-    // 会话过期/被踢：通知 App 回登录页。单独派发事件，而不是让每个页面各自处理 401，
-    // 否则用户会看到「侧边栏还在、内容区一堆报错」的半死状态。
-    if (resp.status === 401 && path !== 'api/login') {
-      window.dispatchEvent(new CustomEvent('mc:unauthorized'))
-    }
     const msg = (data as { error?: string } | undefined)?.error || text || `HTTP ${resp.status}`
     throw new ApiError(msg, resp.status)
   }
@@ -152,7 +147,7 @@ export interface QuotaWindow {
   unit: string
   credits: number
   runsOutAt: string
-  runsOut: boolean
+  runsOut: number
 }
 
 export interface Quota {
@@ -164,14 +159,16 @@ export interface Quota {
   windows: QuotaWindow[]
 }
 
-export interface Visitor {
+/** 访问 magpie 的一条记录：谁（IP + agent）在什么时候调过网关。 */
+export interface AccessRecord {
   id: string
   ip: string
-  userAgent: string
-  lastAccess: string
-  firstSeen: string
+  agent: string
+  agentLabel: string
+  lastSeen: string
   count: number
-  self: boolean
+  lastModel: string
+  lastStatus: number
 }
 
 export interface UpdateInfo {
@@ -185,12 +182,49 @@ export interface UpdateInfo {
   error?: string
 }
 
+export interface VersionEntry {
+  version: string
+  path: string
+  sizeBytes: number
+  installedAt: string
+  active: boolean
+}
+
+export interface RemoteVersion {
+  version: string
+  published: string
+  asset: string
+  sizeBytes: number
+  installed: boolean
+}
+
+export interface VersionsPayload {
+  installed: VersionEntry[]
+  remote: RemoteVersion[]
+  activeVersion: string
+  currentVersion: string
+  latest: string
+  running: boolean
+  managed: boolean
+  platform: string
+  error?: string
+}
+
+export interface InstallStatus {
+  running: boolean
+  version: string
+  phase: 'downloading' | 'verifying' | 'done' | 'error' | ''
+  received: number
+  total: number
+  error?: string
+}
+
 export interface OverviewPayload {
   status: MagpieStatus
   usage: Usage | null
   quotas: Quota[]
   requests: RequestRow[]
-  visitors: Visitor[]
+  access: AccessRecord[]
   settings: Settings
   update: UpdateInfo | null
 }
@@ -207,6 +241,8 @@ export interface Settings {
   workspaceDir: string
   extraDirs: { id: string; path: string; label?: string; addedAt: string }[]
   updateCheck: boolean
+  githubMirror: string
+  httpProxy: string
   consoleVersion: string
   dataDir: string
 }
@@ -230,27 +266,16 @@ export interface BackupFile {
   createdAt: string
 }
 
-export interface SessionInfo {
-  authenticated: boolean
-  defaultPassword: boolean
-  version: string
-}
-
 // ---------- 接口封装 ----------
 
 export const api = {
-  session: () => request<SessionInfo>('GET', 'api/session'),
-  login: (password: string) => request<{ ok: boolean }>('POST', 'api/login', { password }),
-  logout: () => request<{ ok: boolean }>('POST', 'api/logout'),
-
   overview: () => request<OverviewPayload>('GET', 'api/overview'),
   status: () => request<MagpieStatus>('GET', 'api/status'),
   startMagpie: () => request<{ ok: boolean }>('POST', 'api/magpie/start'),
   stopMagpie: () => request<{ ok: boolean }>('POST', 'api/magpie/stop'),
   restartMagpie: () => request<{ ok: boolean }>('POST', 'api/magpie/restart'),
 
-  visitors: () => request<{ data: Visitor[] }>('GET', 'api/visitors'),
-  deleteVisitor: (id: string) => request<{ ok: boolean }>('DELETE', `api/visitors/${encodeURIComponent(id)}`),
+  access: () => request<{ data: AccessRecord[] }>('GET', 'api/access'),
 
   logs: () => request<{ content: string; consoleLog: string; magpieLog: string }>('GET', 'api/logs'),
 
@@ -262,8 +287,6 @@ export const api = {
 
   getSettings: () => request<Settings>('GET', 'api/settings'),
   saveSettings: (s: Settings) => request<Settings>('PUT', 'api/settings', s),
-  changePassword: (oldPw: string, newPw: string) =>
-    request<{ ok: boolean }>('POST', 'api/settings/password', { old: oldPw, new: newPw }),
 
   directories: () => request<{ data: DirEntry[] }>('GET', 'api/directories'),
   addDirectory: (path: string, label: string) =>
@@ -278,6 +301,15 @@ export const api = {
   deleteBackup: (name: string) => request<{ ok: boolean }>('DELETE', `api/backups/${encodeURIComponent(name)}`),
 
   updateInfo: (refresh = false) => request<UpdateInfo>('GET', `api/update${refresh ? '?refresh=1' : ''}`),
+
+  versions: (refresh = false) => request<VersionsPayload>('GET', `api/versions${refresh ? '?refresh=1' : ''}`),
+  installVersion: (version: string) =>
+    request<{ ok: boolean; version: string }>('POST', 'api/versions/install', { version }),
+  installStatus: () => request<InstallStatus>('GET', 'api/versions/install/status'),
+  activateVersion: (version: string) =>
+    request<{ ok: boolean; version: string; needRestart: boolean }>('POST', 'api/versions/activate', { version }),
+  deleteVersion: (version: string) =>
+    request<{ ok: boolean }>('DELETE', `api/versions/${encodeURIComponent(version)}`),
 }
 
 /** SSE 地址：带上部署前缀，EventSource 才能连对。 */

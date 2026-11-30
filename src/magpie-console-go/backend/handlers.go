@@ -18,13 +18,13 @@ import (
 
 // OverviewPayload 是概览页首屏需要的全部数据，一次请求拿齐，减少往返。
 type OverviewPayload struct {
-	Status    MagpieStatus `json:"status"`
-	Usage     *Usage       `json:"usage"`
-	Quotas    []Quota      `json:"quotas"`
-	Requests  []RequestRow `json:"requests"`
-	Visitors  []Visitor    `json:"visitors"`
-	Settings  PublicSettings `json:"settings"`
-	Update    *UpdateInfo  `json:"update"`
+	Status   MagpieStatus   `json:"status"`
+	Usage    *Usage         `json:"usage"`
+	Quotas   []Quota        `json:"quotas"`
+	Requests []RequestRow   `json:"requests"`
+	Access   []AccessRecord `json:"access"`
+	Settings PublicSettings `json:"settings"`
+	Update   *UpdateInfo    `json:"update"`
 }
 
 func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +33,7 @@ func (s *server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 	payload := OverviewPayload{
 		Status:   st,
-		Visitors: visitors.listAll(clientIP(r)),
+		Access:   s.magpieAccess(),
 		Settings: s.publicSettings(),
 		Quotas:   []Quota{},
 		Requests: []RequestRow{},
@@ -166,61 +166,36 @@ func (s *server) handleMagpieRestart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// ---------- 访问列表 ----------
+// ---------- 访问 magpie 的记录 ----------
 
-func (s *server) handleVisitors(w http.ResponseWriter, r *http.Request) {
-	list := visitors.listAll(clientIP(r))
-	for i := range list {
-		list[i].UserAgent = uaLabel(list[i].UserAgent)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+func (s *server) handleAccess(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"data": s.magpieAccess()})
 }
 
-func (s *server) handleVisitorDelete(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !visitors.remove(id) {
-		writeErr(w, http.StatusNotFound, "记录不存在")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *server) handleVisitorsStream(w http.ResponseWriter, r *http.Request) {
+// handleAccessStream 每 5 秒重读一次 usage.jsonl 尾部并推全量。
+// 之所以轮询文件而不是订阅事件：magpie 的调用记录是它自己写的，
+// 没有公开的推送通道；文件很小一段，重读成本可以忽略。
+func (s *server) handleAccessStream(w http.ResponseWriter, r *http.Request) {
 	sse, ok := newSSE(w)
 	if !ok {
 		writeErr(w, http.StatusInternalServerError, "当前连接不支持流式推送")
 		return
 	}
-	notify, unsub := visitors.subscribe()
-	defer unsub()
-
-	ip := clientIP(r)
-	payload := func() []Visitor {
-		list := visitors.listAll(ip)
-		for i := range list {
-			list[i].UserAgent = uaLabel(list[i].UserAgent)
-		}
-		return list
+	send := func() bool {
+		return sse.event("access", map[string]any{"data": s.magpieAccess()}) == nil
 	}
-	if sse.event("visitors", map[string]any{"data": payload()}) != nil {
+	if !send() {
 		return
 	}
 	ctx := r.Context()
-	// 访问者的「最近访问时间」在每次 API 请求时都会变，但 touch 不再推事件
-	// （否则会与前端重新拉取列表形成死循环）。所以这里定时补推一次，
-	// 让页面上的时间保持在十几秒内，而不是只在有人新登录时才刷新。
-	tick := time.NewTicker(15 * time.Second)
+	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-notify:
-			if sse.event("visitors", map[string]any{"data": payload()}) != nil {
-				return
-			}
 		case <-tick.C:
-			if sse.event("visitors", map[string]any{"data": payload()}) != nil {
+			if !send() {
 				return
 			}
 		}
@@ -365,10 +340,12 @@ type PublicSettings struct {
 	ManageMagpie  bool       `json:"manageMagpie"`
 	BackupDir     string     `json:"backupDir"`
 	WorkspaceDir  string     `json:"workspaceDir"`
-	ExtraDirs     []ExtraDir `json:"extraDirs"`
-	UpdateCheck   bool       `json:"updateCheck"`
-	ConsoleVersion string    `json:"consoleVersion"`
-	DataDir       string     `json:"dataDir"`
+	ExtraDirs      []ExtraDir `json:"extraDirs"`
+	UpdateCheck    bool       `json:"updateCheck"`
+	GithubMirror   string     `json:"githubMirror"`
+	HttpProxy      string     `json:"httpProxy"`
+	ConsoleVersion string     `json:"consoleVersion"`
+	DataDir        string     `json:"dataDir"`
 }
 
 func (s *server) publicSettings() PublicSettings {
@@ -385,6 +362,8 @@ func (s *server) publicSettings() PublicSettings {
 		WorkspaceDir:   cfg.WorkspaceDir,
 		ExtraDirs:      cfg.ExtraDirs,
 		UpdateCheck:    cfg.UpdateCheck,
+		GithubMirror:   cfg.GithubMirror,
+		HttpProxy:      cfg.HttpProxy,
 		ConsoleVersion: consoleVersion,
 		DataDir:        s.store.Dir(),
 	}
@@ -420,10 +399,16 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		}
 		c.WorkspaceDir = expandPath(body.WorkspaceDir)
 		c.UpdateCheck = body.UpdateCheck
+		c.GithubMirror = normalizeMirror(body.GithubMirror)
+		proxy := strings.TrimSpace(body.HttpProxy)
+		if proxy != "" && !strings.HasPrefix(proxy, "http://") && !strings.HasPrefix(proxy, "https://") && !strings.HasPrefix(proxy, "socks5://") {
+			return fmt.Errorf("代理地址必须以 http://、https:// 或 socks5:// 开头")
+		}
+		c.HttpProxy = proxy
 		return nil
 	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "保存失败："+err.Error())
+		writeErr(w, http.StatusBadRequest, "保存失败："+err.Error())
 		return
 	}
 	// 备份目录换了就把旧备份搬过去：用户改目录的本意是「以后都存这儿」，
@@ -467,35 +452,6 @@ func migrateBackups(oldDir, newDir string) (moved, failed int) {
 		moved++
 	}
 	return moved, failed
-}
-
-func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Old string `json:"old"`
-		New string `json:"new"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求格式不正确")
-		return
-	}
-	cfg := s.store.Get()
-	if !verifyPassword(body.Old, cfg.Password) {
-		writeErr(w, http.StatusForbidden, "当前密码不正确")
-		return
-	}
-	if len(body.New) < 6 {
-		writeErr(w, http.StatusBadRequest, "新密码至少 6 位")
-		return
-	}
-	if _, err := s.store.Update(func(c *Config) error {
-		c.Password = hashPassword(body.New)
-		return nil
-	}); err != nil {
-		writeErr(w, http.StatusInternalServerError, "保存失败："+err.Error())
-		return
-	}
-	logInfo("控制台密码已修改")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // ---------- 目录 ----------
@@ -682,7 +638,7 @@ func cachedUpdate() *UpdateInfo {
 
 func (s *server) handleUpdateInfo(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("refresh") != "" {
-		info := fetchLatestRelease(r.Context())
+		info := fetchLatestRelease(r.Context(), s.store.Get())
 		updateCache = info
 		updateCacheAt = time.Now()
 		writeJSON(w, http.StatusOK, info)
@@ -692,17 +648,17 @@ func (s *server) handleUpdateInfo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, u)
 		return
 	}
-	info := fetchLatestRelease(r.Context())
+	info := fetchLatestRelease(r.Context(), s.store.Get())
 	updateCache = info
 	updateCacheAt = time.Now()
 	writeJSON(w, http.StatusOK, info)
 }
 
 // refreshUpdateCache 后台定时刷新，让概览页打开即有数据。
-func refreshUpdateCache() {
+func refreshUpdateCache(store *ConfigStore) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	info := fetchLatestRelease(ctx)
+	info := fetchLatestRelease(ctx, store.Get())
 	updateCache = info
 	updateCacheAt = time.Now()
 }

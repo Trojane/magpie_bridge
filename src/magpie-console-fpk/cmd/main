@@ -62,8 +62,9 @@ start() {
   export TRIM_APPNAME="magpieconsole"
   # 控制台自身的数据目录（配置、日志、访问记录都在这里）
   export MAGPIE_CONSOLE_DATA="$VARDIR"
-  # 监听所有网卡（与端口探测保持一致）；外部访问仍统一走飞牛网关反代（/app/magpieconsole）。
-  export MAGPIE_CONSOLE_ADDR="0.0.0.0:${PORT}"
+  # 只监听本机：控制台没有自己的登录口令，对外完全依赖飞牛统一网关鉴权 +
+  # 下面那个 unix socket。直接暴露到局域网等于把 magpie 的用量与配置敞开。
+  export MAGPIE_CONSOLE_ADDR="127.0.0.1:${PORT}"
   export MAGPIE_CONSOLE_BASE="/app/magpieconsole"
   # 飞牛网关不走 TCP，而是连这个 unix socket（app/ui/config 里的 gatewaySocket 必须同名）
   export MAGPIE_CONSOLE_SOCK="$APPDIR/magpieconsole.sock"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { useToastStore } from '@/stores/toast'
 import { icons } from '@/utils/icons'
@@ -8,6 +8,17 @@ import PageHeader from '@/components/PageHeader.vue'
 
 const { t } = useI18n()
 const toast = useToastStore()
+
+// GitHub 加速源：前缀拼在 https://github.com/... 与 https://api.github.com/... 前面。
+// 只放几个常用的，其余走「自定义」；空字符串表示直连。
+const MIRROR_PRESETS = [
+  { value: '', label: '' },
+  { value: 'https://ghfast.top/', label: 'ghfast.top' },
+  { value: 'https://gh-proxy.com/', label: 'gh-proxy.com' },
+  { value: 'https://ghproxy.net/', label: 'ghproxy.net' },
+  { value: 'https://mirror.ghproxy.com/', label: 'mirror.ghproxy.com' }
+]
+const CUSTOM = '__custom__'
 
 const loading = ref(true)
 const saving = ref(false)
@@ -23,13 +34,18 @@ const form = reactive<Settings>({
   workspaceDir: '',
   extraDirs: [],
   updateCheck: true,
+  githubMirror: '',
+  httpProxy: '',
   consoleVersion: '',
-  dataDir: '',
+  dataDir: ''
 })
 const initial = ref('')
 
 // 启动参数在界面上按「一行一个」编辑，比逗号分隔更不容易出错。
 const argsText = ref('')
+
+const mirrorSelect = ref('')
+const mirrorCustom = ref('')
 
 const dirty = computed(() => snapshot() !== initial.value)
 
@@ -47,8 +63,33 @@ function snapshot(): string {
     manageMagpie: form.manageMagpie,
     backupDir: form.backupDir.trim(),
     updateCheck: form.updateCheck,
+    githubMirror: form.githubMirror.trim(),
+    httpProxy: form.httpProxy.trim()
   })
 }
+
+function syncMirrorSelect(value: string) {
+  const v = value || ''
+  if (MIRROR_PRESETS.some((p) => p.value === v)) {
+    mirrorSelect.value = v
+    mirrorCustom.value = ''
+  } else {
+    mirrorSelect.value = CUSTOM
+    mirrorCustom.value = v
+  }
+}
+
+watch(mirrorSelect, (v) => {
+  if (v === CUSTOM) {
+    form.githubMirror = mirrorCustom.value
+  } else {
+    form.githubMirror = v
+  }
+})
+
+watch(mirrorCustom, (v) => {
+  if (mirrorSelect.value === CUSTOM) form.githubMirror = v
+})
 
 function fill(s: Settings) {
   form.magpieUrl = s.magpieUrl || ''
@@ -60,10 +101,13 @@ function fill(s: Settings) {
   form.backupDir = s.backupDir || ''
   form.workspaceDir = s.workspaceDir || ''
   form.updateCheck = !!s.updateCheck
+  form.githubMirror = s.githubMirror || ''
+  form.httpProxy = s.httpProxy || ''
   form.consoleVersion = s.consoleVersion || ''
   form.dataDir = s.dataDir || ''
   form.extraDirs = s.extraDirs || []
   argsText.value = (s.magpieArgs || []).join('\n')
+  syncMirrorSelect(form.githubMirror)
   initial.value = snapshot()
 }
 
@@ -84,10 +128,12 @@ async function save() {
   try {
     const payload: Settings = {
       ...form,
+      githubMirror: form.githubMirror.trim(),
+      httpProxy: form.httpProxy.trim(),
       magpieArgs: argsText.value
         .split('\n')
         .map((s) => s.trim())
-        .filter(Boolean),
+        .filter(Boolean)
     }
     const saved = await api.saveSettings(payload)
     fill(saved)
@@ -97,50 +143,6 @@ async function save() {
   } finally {
     saving.value = false
   }
-}
-
-// ---------- 修改密码 ----------
-const oldPw = ref('')
-const newPw = ref('')
-const confirmPw = ref('')
-const pwBusy = ref(false)
-const pwError = ref('')
-
-const canChangePw = computed(() => !!oldPw.value && newPw.value.length >= 6 && !!confirmPw.value)
-
-async function changePassword() {
-  pwError.value = ''
-  if (newPw.value.length < 6) {
-    pwError.value = t('settings_password_too_short')
-    return
-  }
-  if (newPw.value !== confirmPw.value) {
-    pwError.value = t('settings_password_mismatch')
-    return
-  }
-  pwBusy.value = true
-  try {
-    await api.changePassword(oldPw.value, newPw.value)
-    oldPw.value = ''
-    newPw.value = ''
-    confirmPw.value = ''
-    toast.show(t('settings_password_changed'), 'success')
-  } catch (e) {
-    const msg = (e as Error).message || ''
-    // 后端对旧密码错误返回 400 + 中文说明，其它情况（如网络）原样透出更利于排查
-    pwError.value = msg || t('settings_password_wrong')
-  } finally {
-    pwBusy.value = false
-  }
-}
-
-async function logout() {
-  try {
-    await api.logout()
-  } catch {
-    /* 即使请求失败也要回到登录页 */
-  }
-  window.location.reload()
 }
 
 onMounted(load)
@@ -233,51 +235,49 @@ onMounted(load)
         </p>
       </section>
 
-      <!-- 控制台 -->
+      <!-- 更新与网络：加速源 + 代理 + 自动检查更新 -->
       <section class="g-card p-5">
-        <h2 class="font-display text-base font-semibold text-ink dark:text-white">{{ t('settings_section_console') }}</h2>
-        <div class="mt-4 flex flex-wrap items-center gap-x-8 gap-y-3">
-          <span class="text-xs text-ink-soft">
-            {{ t('settings_console_version') }}:
-            <span class="font-mono text-ink dark:text-white">{{ form.consoleVersion || '—' }}</span>
-          </span>
-          <label class="flex items-center gap-2 cursor-pointer">
-            <input v-model="form.updateCheck" type="checkbox" />
-            <span class="text-xs text-ink dark:text-white">{{ t('settings_update_check') }}</span>
+        <h2 class="font-display text-base font-semibold text-ink dark:text-white">{{ t('settings_section_update') }}</h2>
+
+        <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+          <label class="block">
+            <span class="text-xs text-ink-soft">{{ t('settings_github_mirror') }}</span>
+            <select v-model="mirrorSelect" class="g-input w-full mt-1 text-xs">
+              <option v-for="p in MIRROR_PRESETS" :key="p.value" :value="p.value">
+                {{ p.value ? p.label : t('settings_mirror_off') }}
+              </option>
+              <option :value="CUSTOM">{{ t('settings_mirror_custom') }}</option>
+            </select>
+            <input
+              v-if="mirrorSelect === CUSTOM"
+              v-model="mirrorCustom"
+              class="g-input w-full mt-2 font-mono text-xs"
+              :placeholder="t('settings_mirror_custom_placeholder')"
+            />
+            <span class="text-[11px] text-ink-faint mt-1 block">{{ t('settings_github_mirror_hint') }}</span>
+          </label>
+          <label class="block">
+            <span class="text-xs text-ink-soft">{{ t('settings_http_proxy') }}</span>
+            <input
+              v-model="form.httpProxy"
+              class="g-input w-full mt-1 font-mono text-xs"
+              :placeholder="t('settings_http_proxy_placeholder')"
+            />
+            <span class="text-[11px] text-ink-faint mt-1 block">{{ t('settings_http_proxy_hint') }}</span>
           </label>
         </div>
+
+        <label class="flex items-center gap-2 mt-4 cursor-pointer">
+          <input v-model="form.updateCheck" type="checkbox" />
+          <span class="text-xs text-ink dark:text-white">{{ t('settings_update_check') }}</span>
+        </label>
         <p class="text-[11px] text-ink-faint mt-1.5">{{ t('settings_update_check_hint') }}</p>
       </section>
 
-      <!-- 安全 -->
-      <section class="g-card p-5">
-        <h2 class="font-display text-base font-semibold text-ink dark:text-white">{{ t('settings_section_security') }}</h2>
-        <p class="text-[11px] text-ink-faint mt-1">{{ t('settings_change_password_hint') }}</p>
-
-        <div class="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
-          <label class="block">
-            <span class="text-xs text-ink-soft">{{ t('settings_old_password') }}</span>
-            <input v-model="oldPw" type="password" class="g-input w-full mt-1" autocomplete="current-password" />
-          </label>
-          <label class="block">
-            <span class="text-xs text-ink-soft">{{ t('settings_new_password') }}</span>
-            <input v-model="newPw" type="password" class="g-input w-full mt-1" autocomplete="new-password" />
-          </label>
-          <label class="block">
-            <span class="text-xs text-ink-soft">{{ t('settings_confirm_password') }}</span>
-            <input v-model="confirmPw" type="password" class="g-input w-full mt-1" autocomplete="new-password" />
-          </label>
-        </div>
-
-        <p v-if="pwError" class="text-xs text-danger-ink mt-3">{{ pwError }}</p>
-
-        <div class="flex flex-wrap items-center gap-3 mt-4">
-          <button class="g-btn-secondary h-8 px-3 text-xs" :disabled="pwBusy || !canChangePw" @click="changePassword">
-            {{ pwBusy ? t('common_loading') : t('settings_change_password') }}
-          </button>
-          <button class="g-btn-danger h-8 px-3 text-xs ml-auto" @click="logout">{{ t('settings_logout') }}</button>
-        </div>
-      </section>
+      <!-- 关于：只有版本号，不放可编辑项，避免像以前的「控制台」卡片那样责任不清 -->
+      <p class="text-[11px] text-ink-faint text-center">
+        {{ t('settings_console_version') }} · <span class="font-mono">{{ form.consoleVersion || '—' }}</span>
+      </p>
     </div>
   </div>
 </template>

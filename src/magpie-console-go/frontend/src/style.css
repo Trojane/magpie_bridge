@@ -314,7 +314,15 @@ html, body {
     /* 单列时列容器「消失」，卡片按 order 直接排在同一个纵向流里。 */
     .g-card-col {
       display: contents;
-    }
+    }
+
+    /* 单列阅读顺序：服务 → 用量 → 版本 → 额度 → 访问记录。
+       桌面端访问记录在左列、版本与额度在右列，桌面顺序不受影响。 */
+    .ov-order-service { order: 1; }
+    .ov-order-usage   { order: 2; }
+    .ov-order-version { order: 3; }
+    .ov-order-quota   { order: 4; }
+    .ov-order-access  { order: 5; }
   }
 
   /* 入场动画容器：配合上面的 @keyframes，统一时长与缓动 */

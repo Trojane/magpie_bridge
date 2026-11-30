@@ -4,12 +4,22 @@ import { useI18n } from '@/composables/useI18n'
 import { useEventStream } from '@/composables/useEventStream'
 import { useToastStore } from '@/stores/toast'
 import { icons } from '@/utils/icons'
-import { api, sseUrl, type MagpieStatus, type OverviewPayload, type Quota, type RequestRow, type UpdateInfo, type Usage, type Visitor } from '@/api'
+import {
+  api,
+  sseUrl,
+  type AccessRecord,
+  type MagpieStatus,
+  type OverviewPayload,
+  type Quota,
+  type RequestRow,
+  type UpdateInfo,
+  type Usage
+} from '@/api'
 import PageHeader from '@/components/PageHeader.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ServiceCard from '@/components/overview/ServiceCard.vue'
 import VersionCard from '@/components/overview/VersionCard.vue'
-import VisitorsCard from '@/components/overview/VisitorsCard.vue'
+import AccessCard from '@/components/overview/AccessCard.vue'
 import UsageCard from '@/components/overview/UsageCard.vue'
 import QuotaCard from '@/components/overview/QuotaCard.vue'
 
@@ -20,14 +30,12 @@ const status = ref<MagpieStatus | null>(null)
 const usage = ref<Usage | null>(null)
 const quotas = ref<Quota[]>([])
 const requests = ref<RequestRow[]>([])
-const visitors = ref<Visitor[]>([])
+const access = ref<AccessRecord[]>([])
 const update = ref<UpdateInfo | null>(null)
-const consoleVersion = ref('')
 
 const loading = ref(true)
 const checking = ref(false)
 const busy = ref(false)
-const deletingId = ref<string | null>(null)
 
 const confirmKind = ref<'stop' | 'restart' | null>(null)
 const confirmVisible = ref(false)
@@ -36,16 +44,24 @@ async function loadOverview() {
   try {
     const data: OverviewPayload = await api.overview()
     status.value = data.status ?? null
-    consoleVersion.value = data.status?.consoleVersion || data.settings?.consoleVersion || ''
     usage.value = data.usage ?? null
     quotas.value = data.quotas ?? []
     requests.value = data.requests ?? []
-    visitors.value = data.visitors ?? []
+    access.value = data.access ?? []
     update.value = data.update ?? null
   } catch (e) {
     toast.show((e as Error).message || t('common_network_error'), 'error')
   } finally {
     loading.value = false
+  }
+}
+
+// 版本切换/重启后只需要状态与版本号，不必把用量额度全部重拉。
+async function refreshStatus() {
+  try {
+    status.value = await api.status()
+  } catch {
+    /* 状态流会自动纠偏，这里静默 */
   }
 }
 
@@ -103,18 +119,6 @@ async function startMagpie() {
   }
 }
 
-async function removeVisitor(id: string) {
-  deletingId.value = id
-  try {
-    await api.deleteVisitor(id)
-    visitors.value = visitors.value.filter((v) => v.id !== id)
-  } catch (e) {
-    toast.show((e as Error).message || t('common_op_failed'), 'error')
-  } finally {
-    deletingId.value = null
-  }
-}
-
 // 运行状态走 SSE（后端每 2s 或状态变化时推送），比轮询省电、移动端也更稳。
 const statusStream = useEventStream(
   () => sseUrl('/api/status/stream'),
@@ -126,13 +130,14 @@ const statusStream = useEventStream(
   }
 )
 
-const visitorStream = useEventStream(
-  () => sseUrl('/api/visitors/stream'),
+// magpie 没有推送访问记录的通道，后端每 5 秒重读一次 usage.jsonl 推整份列表；
+// 推来的就是最终结果，前端不再回源请求（否则会多一轮无意义的往返）。
+const accessStream = useEventStream(
+  () => sseUrl('/api/access/stream'),
   {
-    // 后端直接推整份列表，前端不必再发一次请求（否则每个推送都会多一次 touch）
-    visitors: (data) => {
-      const d = data as { data?: Visitor[] } | null
-      if (d && Array.isArray(d.data)) visitors.value = d.data
+    access: (data) => {
+      const d = data as { data?: AccessRecord[] } | null
+      if (d && Array.isArray(d.data)) access.value = d.data
     }
   }
 )
@@ -140,12 +145,12 @@ const visitorStream = useEventStream(
 onMounted(async () => {
   await loadOverview()
   statusStream.start()
-  visitorStream.start()
+  accessStream.start()
 })
 
 onBeforeUnmount(() => {
   statusStream.stop()
-  visitorStream.stop()
+  accessStream.stop()
 })
 </script>
 
@@ -156,17 +161,20 @@ onBeforeUnmount(() => {
     <!-- 两列各自独立堆叠：左列变高不会把右列卡片拉出空白 -->
     <div class="g-card-cols g-fade-in mt-3">
       <div class="g-card-col">
-        <ServiceCard :status="status" :busy="busy" @start="startMagpie" @stop="askStop" @restart="askRestart" />
-        <UsageCard :usage="usage" />
+        <ServiceCard class="ov-order-service" :status="status" :busy="busy" @start="startMagpie" @stop="askStop" @restart="askRestart" />
+        <UsageCard class="ov-order-usage" :usage="usage" />
+        <!-- 访问记录放左列：右列版本 + 额度已经很高，放这里两列高度更接近 -->
+        <AccessCard class="ov-order-access" :records="access" :loading="loading" />
       </div>
       <div class="g-card-col">
-        <VersionCard :update="update" :checking="checking" :console-version="consoleVersion" @refresh="refreshUpdate" />
-        <QuotaCard :quotas="quotas" />
-        <VisitorsCard
-          :visitors="visitors"
-          :loading="loading"
-          :deleting-id="deletingId"
-          @remove="removeVisitor" />
+        <VersionCard
+          class="ov-order-version"
+          :status="status"
+          :update="update"
+          :checking="checking"
+          @refresh="refreshUpdate"
+          @changed="refreshStatus" />
+        <QuotaCard class="ov-order-quota" :quotas="quotas" />
       </div>
     </div>
 

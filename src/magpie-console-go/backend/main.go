@@ -21,7 +21,7 @@ var consoleVersion = "dev"
 
 func main() {
 	var (
-		addr    = flag.String("addr", "", "监听地址，默认 0.0.0.0:8100（或 MAGPIE_CONSOLE_ADDR）")
+		addr    = flag.String("addr", "", "监听地址，默认 127.0.0.1:8100（或 MAGPIE_CONSOLE_ADDR）")
 		dataDir = flag.String("data", "", "控制台数据目录（或 MAGPIE_CONSOLE_DATA）")
 		baseURL = flag.String("base", "", "反向代理前缀，如 /app/magpieconsole")
 		sock    = flag.String("sock", "", "额外监听的 unix socket 路径（或 MAGPIE_CONSOLE_SOCK）")
@@ -35,7 +35,7 @@ func main() {
 		return
 	}
 
-	listenAddr := firstNonEmpty(*addr, os.Getenv("MAGPIE_CONSOLE_ADDR"), "0.0.0.0:8100")
+	listenAddr := firstNonEmpty(*addr, os.Getenv("MAGPIE_CONSOLE_ADDR"), "127.0.0.1:8100")
 	dir := firstNonEmpty(*dataDir, os.Getenv("MAGPIE_CONSOLE_DATA"), defaultDataDir())
 	base := strings.TrimRight(firstNonEmpty(*baseURL, os.Getenv("MAGPIE_CONSOLE_BASE")), "/")
 	sockPath := firstNonEmpty(*sock, os.Getenv("MAGPIE_CONSOLE_SOCK"))
@@ -64,13 +64,13 @@ func main() {
 
 	// 后台刷新更新信息
 	go func() {
-		refreshUpdateCache()
+		refreshUpdateCache(store)
 		t := time.NewTicker(6 * time.Hour)
 		defer t.Stop()
 		for {
 			select {
 			case <-t.C:
-				refreshUpdateCache()
+				refreshUpdateCache(store)
 			case <-stopTail:
 				return
 			}

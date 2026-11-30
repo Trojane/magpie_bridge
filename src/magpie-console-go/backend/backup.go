@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -300,45 +301,63 @@ const releaseRepo = "yetone/magpie-releases"
 // fetchLatestRelease 查 GitHub 最新 release，与本地 magpie 版本比较。
 // 用 api.github.com（公开仓库无需 token），失败时返回带 Error 的对象而不是 500 ——
 // 「检查更新失败」不该让概览页报错。
-func fetchLatestRelease(ctx context.Context) *UpdateInfo {
+// 访问走「设置 → 更新与网络」里的加速源与代理：直连不通时再套加速源试一次。
+func fetchLatestRelease(ctx context.Context, cfg Config) *UpdateInfo {
 	info := &UpdateInfo{Current: currentMagpieVersion(), CheckedAt: time.Now()}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"https://api.github.com/repos/"+releaseRepo+"/releases/latest", nil)
-	if err != nil {
-		info.Error = err.Error()
+	apiURL := "https://api.github.com/repos/" + releaseRepo + "/releases/latest"
+	urls := []string{apiURL}
+	if cfg.GithubMirror != "" {
+		urls = append(urls, mirrorURL(cfg.GithubMirror, apiURL))
+	}
+	client := httpClientFor(cfg, 15*time.Second)
+
+	var lastErr error
+	for _, u := range urls {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "magpie-console/"+consoleVersion)
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = errors.New("无法连接 GitHub：" + err.Error())
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("GitHub 返回 %d", resp.StatusCode)
+			continue
+		}
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		var rel struct {
+			TagName     string    `json:"tag_name"`
+			HTMLURL     string    `json:"html_url"`
+			Body        string    `json:"body"`
+			PublishedAt time.Time `json:"published_at"`
+			Draft       bool      `json:"draft"`
+			Prerelease  bool      `json:"prerelease"`
+		}
+		if err := json.Unmarshal(body, &rel); err != nil {
+			lastErr = errors.New("解析 GitHub 返回失败")
+			continue
+		}
+		latest := strings.TrimPrefix(rel.TagName, "v")
+		info.Latest = latest
+		info.URL = rel.HTMLURL
+		info.Published = rel.PublishedAt
+		info.Notes = truncate(rel.Body, 4000)
+		info.HasUpdate = compareVersions(latest, info.Current) > 0
 		return info
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "magpie-console/"+consoleVersion)
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		info.Error = "无法连接 GitHub：" + err.Error()
-		return info
+	if lastErr != nil {
+		info.Error = lastErr.Error()
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		info.Error = fmt.Sprintf("GitHub 返回 %d", resp.StatusCode)
-		return info
-	}
-	var rel struct {
-		TagName     string    `json:"tag_name"`
-		HTMLURL     string    `json:"html_url"`
-		Body        string    `json:"body"`
-		PublishedAt time.Time `json:"published_at"`
-		Draft       bool      `json:"draft"`
-		Prerelease  bool      `json:"prerelease"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
-		info.Error = "解析 GitHub 返回失败"
-		return info
-	}
-	latest := strings.TrimPrefix(rel.TagName, "v")
-	info.Latest = latest
-	info.URL = rel.HTMLURL
-	info.Published = rel.PublishedAt
-	info.Notes = truncate(rel.Body, 4000)
-	info.HasUpdate = compareVersions(latest, info.Current) > 0
 	return info
 }
 

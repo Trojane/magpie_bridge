@@ -1,10 +1,8 @@
 package main
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,11 +14,7 @@ import (
 	"time"
 )
 
-const configVersion = 1
-
-// 首次安装的默认控制台密码。与参考实现一致：可直接用，装完在「概览 → 连接信息」里能看到，
-// 也可以在「设置 → 安全」里改。
-const defaultPassword = "magpie-console"
+const configVersion = 2
 
 // ExtraDir 是用户在「目录」页手动添加的目录（用于备份与快捷打开）。
 type ExtraDir struct {
@@ -33,10 +27,10 @@ type ExtraDir struct {
 // Config 是控制台自己的配置，落在 var/config.json。
 // 注意：这里不保存 magpie 的密钥池、账号等业务数据 —— 那些由 magpie 自己管，
 // 控制台只是通过 HTTP 读它、通过命令行/进程控制它。
+//
+// 控制台没有自己的登录口令：它由飞牛的统一网关鉴权，直接访问只监听本机。
 type Config struct {
-	ConfigVersion int    `json:"configVersion"`
-	Password      string `json:"password"`      // pbkdf2$iter$salt$hash
-	SessionSecret string `json:"sessionSecret"` // 会话 cookie 的 HMAC 密钥
+	ConfigVersion int `json:"configVersion"`
 
 	// magpie 网关
 	MagpieURL     string   `json:"magpieUrl"`     // 默认 http://127.0.0.1:3425
@@ -52,7 +46,10 @@ type Config struct {
 	ExtraDirs    []ExtraDir `json:"extraDirs"`
 	WorkspaceDir string     `json:"workspaceDir"`
 
-	UpdateCheck bool `json:"updateCheck"`
+	// 更新与网络
+	UpdateCheck  bool   `json:"updateCheck"`
+	GithubMirror string `json:"githubMirror"` // 空 = 直连；否则形如 https://ghfast.top/
+	HttpProxy    string `json:"httpProxy"`    // 空 = 直连；http:// 或 socks5://
 }
 
 // ConfigStore 提供带锁的配置读写。
@@ -134,8 +131,6 @@ func saveConfig(path string, cfg *Config) error {
 func defaultConfig() *Config {
 	cfg := &Config{
 		ConfigVersion: configVersion,
-		Password:      hashPassword(defaultPassword),
-		SessionSecret: randomHex(32),
 		MagpieURL:     "http://127.0.0.1:3425",
 		MagpieArgs:    []string{"web", "--no-open", "--addr", "127.0.0.1:3425"},
 		ManageMagpie:  true,
@@ -147,14 +142,8 @@ func defaultConfig() *Config {
 
 // applyDefaults 补齐空字段。老配置升级后新增的字段走这里，不需要迁移脚本。
 func (c *Config) applyDefaults() {
-	if c.ConfigVersion == 0 {
+	if c.ConfigVersion != configVersion {
 		c.ConfigVersion = configVersion
-	}
-	if c.SessionSecret == "" {
-		c.SessionSecret = randomHex(32)
-	}
-	if c.Password == "" {
-		c.Password = hashPassword(defaultPassword)
 	}
 	if c.MagpieURL == "" {
 		c.MagpieURL = "http://127.0.0.1:3425"
@@ -178,71 +167,24 @@ func (c *Config) applyDefaults() {
 	if c.ExtraDirs == nil {
 		c.ExtraDirs = []ExtraDir{}
 	}
+	c.GithubMirror = normalizeMirror(c.GithubMirror)
+	c.HttpProxy = strings.TrimSpace(c.HttpProxy)
 }
 
-// ---------- 口令哈希（PBKDF2-HMAC-SHA256，标准库实现，无外部依赖） ----------
-
-const pbkdf2Iter = 120000
-
-func hashPassword(pw string) string {
-	salt := make([]byte, 16)
-	if _, err := rand.Read(salt); err != nil {
-		// 熵源不可用时退化为固定盐：仍能启动，安全性下降但不会白屏。
-		copy(salt, []byte("magpie-console!!"))
+// normalizeMirror 把用户填的加速源统一成「前缀 + 原始 URL」的形式。
+// 常见的公共加速源都是这种用法：https://ghfast.top/ + https://github.com/...
+func normalizeMirror(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
 	}
-	key := pbkdf2Key([]byte(pw), salt, pbkdf2Iter, 32)
-	return fmt.Sprintf("pbkdf2$%d$%s$%s", pbkdf2Iter, hex.EncodeToString(salt), hex.EncodeToString(key))
-}
-
-func verifyPassword(pw, encoded string) bool {
-	parts := strings.Split(encoded, "$")
-	if len(parts) != 4 || parts[0] != "pbkdf2" {
-		return false
+	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
+		s = "https://" + s
 	}
-	var iter int
-	if _, err := fmt.Sscanf(parts[1], "%d", &iter); err != nil || iter <= 0 {
-		return false
+	if !strings.HasSuffix(s, "/") {
+		s += "/"
 	}
-	salt, err := hex.DecodeString(parts[2])
-	if err != nil {
-		return false
-	}
-	want, err := hex.DecodeString(parts[3])
-	if err != nil {
-		return false
-	}
-	got := pbkdf2Key([]byte(pw), salt, iter, len(want))
-	return subtle.ConstantTimeCompare(got, want) == 1
-}
-
-func pbkdf2Key(password, salt []byte, iter, keyLen int) []byte {
-	prf := hmac.New(sha256.New, password)
-	hLen := prf.Size()
-	blocks := (keyLen + hLen - 1) / hLen
-	dk := make([]byte, 0, blocks*hLen)
-	var idx [4]byte
-	u := make([]byte, hLen)
-	for block := 1; block <= blocks; block++ {
-		prf.Reset()
-		prf.Write(salt)
-		idx[0] = byte(block >> 24)
-		idx[1] = byte(block >> 16)
-		idx[2] = byte(block >> 8)
-		idx[3] = byte(block)
-		prf.Write(idx[:])
-		dk = prf.Sum(dk)
-		t := dk[len(dk)-hLen:]
-		copy(u, t)
-		for n := 2; n <= iter; n++ {
-			prf.Reset()
-			prf.Write(u)
-			u = prf.Sum(u[:0])
-			for i := range u {
-				t[i] ^= u[i]
-			}
-		}
-	}
-	return dk[:keyLen]
+	return s
 }
 
 func randomHex(n int) string {

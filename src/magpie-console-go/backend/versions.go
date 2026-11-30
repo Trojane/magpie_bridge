@@ -1,0 +1,562 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// magpie 版本管理：把官方 release 的二进制下到控制台自己的数据目录，
+// 按版本并列安装，切换时只改配置里的 MagpieBin（必要时重启 magpie）。
+//
+// 为什么不让用户自己放二进制：飞牛的包目录升级时会被整体替换，
+// 放在 var 下才不会丢；而且版本列表、校验、切换可以一次做完。
+
+const (
+	releasesPerPage = 20
+	githubRepoAPI   = "https://api.github.com/repos/" + releaseRepo + "/releases"
+	githubDownload  = "https://github.com/" + releaseRepo + "/releases/download"
+)
+
+// VersionEntry 是本地已安装的一个版本。
+type VersionEntry struct {
+	Version     string    `json:"version"`
+	Path        string    `json:"path"`
+	SizeBytes   int64     `json:"sizeBytes"`
+	InstalledAt time.Time `json:"installedAt"`
+	Active      bool      `json:"active"`
+}
+
+// RemoteVersion 是 GitHub 上的一个可选版本。
+type RemoteVersion struct {
+	Version   string    `json:"version"`
+	Published time.Time `json:"published"`
+	Asset     string    `json:"asset"`
+	SizeBytes int64     `json:"sizeBytes"`
+	Installed bool      `json:"installed"`
+}
+
+// VersionsPayload 是「版本管理」弹窗需要的全部数据。
+type VersionsPayload struct {
+	Installed      []VersionEntry  `json:"installed"`
+	Remote         []RemoteVersion `json:"remote"`
+	ActiveVersion  string          `json:"activeVersion"`
+	CurrentVersion string          `json:"currentVersion"`
+	Latest         string          `json:"latest"`
+	Running        bool            `json:"running"`
+	Managed        bool            `json:"managed"`
+	Platform       string          `json:"platform"`
+	Error          string          `json:"error,omitempty"`
+}
+
+// assetName 按当前平台挑官方资产名。参考 release 的命名：
+// magpie-linux-amd64 / magpie-linux-arm64 / magpie-darwin-amd64 /
+// magpie-darwin-arm64 / magpie-windows-amd64.exe / magpie-windows-arm64.exe
+func assetName() string {
+	arch := runtime.GOARCH
+	switch runtime.GOOS {
+	case "windows":
+		return "magpie-windows-" + arch + ".exe"
+	case "darwin":
+		return "magpie-darwin-" + arch
+	default:
+		return "magpie-linux-" + arch
+	}
+}
+
+func binaryFileName() string {
+	if runtime.GOOS == "windows" {
+		return "magpie.exe"
+	}
+	return "magpie"
+}
+
+func (s *server) versionsDir() string {
+	return filepath.Join(s.store.Dir(), "magpie", "versions")
+}
+
+func (s *server) versionPath(version string) string {
+	return filepath.Join(s.versionsDir(), version, binaryFileName())
+}
+
+// listInstalledVersions 扫描版本目录，按版本号从新到旧排序。
+func (s *server) listInstalledVersions() []VersionEntry {
+	dir := s.versionsDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []VersionEntry{}
+	}
+	cfg := s.store.Get()
+	activePath := cfg.MagpieBin
+	out := make([]VersionEntry, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		p := filepath.Join(dir, e.Name(), binaryFileName())
+		fi, err := os.Stat(p)
+		if err != nil || fi.IsDir() {
+			continue
+		}
+		same, _ := filepath.Abs(p)
+		out = append(out, VersionEntry{
+			Version:     e.Name(),
+			Path:        p,
+			SizeBytes:   fi.Size(),
+			InstalledAt: fi.ModTime(),
+			Active:      same == activePath,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return compareVersions(out[i].Version, out[j].Version) > 0
+	})
+	return out
+}
+
+var (
+	remoteCache   []RemoteVersion
+	remoteCacheAt time.Time
+)
+
+type githubRelease struct {
+	TagName     string    `json:"tag_name"`
+	PublishedAt time.Time `json:"published_at"`
+	Draft       bool      `json:"draft"`
+	Prerelease  bool      `json:"prerelease"`
+	Assets      []struct {
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+	} `json:"assets"`
+}
+
+// fetchRemoteVersions 拉 GitHub 版本列表。失败时返回缓存（可能为空）+ 错误信息，
+// 不让版本弹窗整体报错。
+func (s *server) fetchRemoteVersions(ctx context.Context, force bool) ([]RemoteVersion, string) {
+	if !force && remoteCache != nil && time.Since(remoteCacheAt) < 10*time.Minute {
+		return remoteCache, ""
+	}
+	cfg := s.store.Get()
+	apiURL := fmt.Sprintf("%s?per_page=%d", githubRepoAPI, releasesPerPage)
+	client := httpClientFor(cfg, 15*time.Second)
+
+	var lastErr error
+	urls := []string{apiURL}
+	if cfg.GithubMirror != "" {
+		urls = append(urls, mirrorURL(cfg.GithubMirror, apiURL))
+	}
+	var rels []githubRelease
+	for _, u := range urls {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "magpie-console/"+consoleVersion)
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("GitHub 返回 %d", resp.StatusCode)
+			continue
+		}
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if err := json.Unmarshal(body, &rels); err != nil {
+			lastErr = fmt.Errorf("解析 GitHub 返回失败")
+			continue
+		}
+		lastErr = nil
+		break
+	}
+	if lastErr != nil {
+		if remoteCache != nil {
+			return remoteCache, lastErr.Error()
+		}
+		return []RemoteVersion{}, lastErr.Error()
+	}
+
+	asset := assetName()
+	installed := map[string]bool{}
+	for _, v := range s.listInstalledVersions() {
+		installed[v.Version] = true
+	}
+	out := make([]RemoteVersion, 0, len(rels))
+	for _, rel := range rels {
+		if rel.Draft || rel.Prerelease {
+			continue
+		}
+		ver := strings.TrimPrefix(rel.TagName, "v")
+		rv := RemoteVersion{Version: ver, Published: rel.PublishedAt, Installed: installed[ver]}
+		for _, a := range rel.Assets {
+			if a.Name == asset {
+				rv.Asset = a.Name
+				rv.SizeBytes = a.Size
+				break
+			}
+		}
+		if rv.Asset == "" {
+			continue // 这个版本没有当前平台的包
+		}
+		out = append(out, rv)
+	}
+	remoteCache = out
+	remoteCacheAt = time.Now()
+	return out, ""
+}
+
+func (s *server) handleVersions(w http.ResponseWriter, r *http.Request) {
+	force := r.URL.Query().Get("refresh") != ""
+	remote, errMsg := s.fetchRemoteVersions(r.Context(), force)
+	installed := s.listInstalledVersions()
+
+	activeVersion := ""
+	for _, v := range installed {
+		if v.Active {
+			activeVersion = v.Version
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	st := s.mgr.Status(ctx)
+
+	payload := VersionsPayload{
+		Installed:      installed,
+		Remote:         remote,
+		ActiveVersion:  activeVersion,
+		CurrentVersion: st.Version,
+		Latest:         "",
+		Running:        st.Running,
+		Managed:        st.Managed,
+		Platform:       runtime.GOOS + "/" + runtime.GOARCH,
+		Error:          errMsg,
+	}
+	if len(remote) > 0 {
+		payload.Latest = remote[0].Version
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+// ---------- 下载 ----------
+
+type installJob struct {
+	mu       sync.Mutex
+	running  bool
+	version  string
+	phase    string // downloading | verifying | done | error
+	received int64
+	total    int64
+	errMsg   string
+}
+
+type InstallStatus struct {
+	Running  bool   `json:"running"`
+	Version  string `json:"version"`
+	Phase    string `json:"phase"`
+	Received int64  `json:"received"`
+	Total    int64  `json:"total"`
+	Error    string `json:"error,omitempty"`
+}
+
+func (s *server) installStatus() InstallStatus {
+	j := s.install
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return InstallStatus{
+		Running:  j.running,
+		Version:  j.version,
+		Phase:    j.phase,
+		Received: j.received,
+		Total:    j.total,
+		Error:    j.errMsg,
+	}
+}
+
+func (s *server) handleVersionInstallStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.installStatus())
+}
+
+func (s *server) handleVersionInstall(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Version string `json:"version"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(body.Version), "v")
+	if ver == "" {
+		writeErr(w, http.StatusBadRequest, "缺少版本号")
+		return
+	}
+
+	j := s.install
+	j.mu.Lock()
+	if j.running {
+		cur := j.version
+		j.mu.Unlock()
+		writeErr(w, http.StatusConflict, "正在下载 "+cur+"，请等它完成")
+		return
+	}
+	j.running = true
+	j.version = ver
+	j.phase = "downloading"
+	j.received = 0
+	j.total = 0
+	j.errMsg = ""
+	j.mu.Unlock()
+
+	logInfo("开始下载 magpie %s（%s）", ver, assetName())
+	go s.runInstall(ver)
+
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "version": ver})
+}
+
+func (s *server) setInstallPhase(phase string, errMsg string) {
+	j := s.install
+	j.mu.Lock()
+	j.phase = phase
+	if errMsg != "" {
+		j.errMsg = errMsg
+	}
+	if phase == "done" || phase == "error" {
+		j.running = false
+	}
+	j.mu.Unlock()
+}
+
+type progressReader struct {
+	r        io.Reader
+	onBytes  func(int64)
+	received int64
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.received += int64(n)
+		p.onBytes(p.received)
+	}
+	return n, err
+}
+
+func (s *server) runInstall(ver string) {
+	cfg := s.store.Get()
+	asset := assetName()
+	rawURL := fmt.Sprintf("%s/v%s/%s", githubDownload, ver, asset)
+	downloadURL := mirrorURL(cfg.GithubMirror, rawURL)
+
+	dir := filepath.Join(s.versionsDir(), ver)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		s.failInstall("无法创建版本目录：" + err.Error())
+		return
+	}
+	dst := filepath.Join(dir, binaryFileName())
+	part := dst + ".part"
+
+	// 下载（不设总超时，94MB 在慢速网络上可能要好几分钟）
+	req, err := http.NewRequest(http.MethodGet, downloadURL, nil)
+	if err != nil {
+		s.failInstall("下载地址不合法：" + err.Error())
+		return
+	}
+	req.Header.Set("User-Agent", "magpie-console/"+consoleVersion)
+	client := httpClientFor(cfg, 0)
+	resp, err := client.Do(req)
+	if err != nil {
+		s.failInstall("下载失败：" + err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		s.failInstall(fmt.Sprintf("下载失败：HTTP %d（%s）", resp.StatusCode, downloadURL))
+		return
+	}
+	s.install.mu.Lock()
+	s.install.total = resp.ContentLength
+	s.install.mu.Unlock()
+
+	f, err := os.Create(part)
+	if err != nil {
+		s.failInstall("无法写入文件：" + err.Error())
+		return
+	}
+	h := sha256.New()
+	pr := &progressReader{r: io.TeeReader(resp.Body, h), onBytes: func(n int64) {
+		s.install.mu.Lock()
+		s.install.received = n
+		s.install.mu.Unlock()
+	}}
+	_, copyErr := io.Copy(f, pr)
+	closeErr := f.Close()
+	if copyErr != nil {
+		os.Remove(part)
+		s.failInstall("下载中断：" + copyErr.Error())
+		return
+	}
+	if closeErr != nil {
+		os.Remove(part)
+		s.failInstall("写入失败：" + closeErr.Error())
+		return
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+
+	// 校验：能拿到 SHA256SUMS 就必须匹配；拿不到（镜像不代理该文件）只记警告。
+	s.setInstallPhase("verifying", "")
+	if want, ok, err := s.fetchChecksum(cfg, ver, asset); err != nil {
+		logWarn("无法获取 SHA256SUMS，跳过校验：%v", err)
+	} else if ok && !strings.EqualFold(got, want) {
+		os.Remove(part)
+		s.failInstall("SHA-256 校验失败：期望 " + want + "，实际 " + got)
+		return
+	}
+
+	if err := os.Rename(part, dst); err != nil {
+		os.Remove(part)
+		s.failInstall("保存失败：" + err.Error())
+		return
+	}
+	_ = os.Chmod(dst, 0o755)
+	logInfo("magpie %s 下载完成（%s，SHA-256 %s）", ver, humanBytes(fileSize(dst)), got)
+	s.setInstallPhase("done", "")
+	remoteCache = nil // 让下次列表刷新 installed 标记
+}
+
+func (s *server) failInstall(msg string) {
+	logError("安装 magpie 失败：%s", msg)
+	s.setInstallPhase("error", msg)
+}
+
+// fetchChecksum 读 release 里的 SHA256SUMS，返回目标资产的期望哈希。
+// ok=false 表示文件里没有这条记录。
+func (s *server) fetchChecksum(cfg Config, ver, asset string) (string, bool, error) {
+	raw := fmt.Sprintf("%s/v%s/SHA256SUMS", githubDownload, ver)
+	urls := []string{raw}
+	if cfg.GithubMirror != "" {
+		urls = append([]string{mirrorURL(cfg.GithubMirror, raw)}, raw)
+	}
+	client := httpClientFor(cfg, 20*time.Second)
+	var lastErr error
+	for _, u := range urls {
+		resp, err := client.Get(u)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			continue
+		}
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		sc := bufio.NewScanner(strings.NewReader(string(body)))
+		for sc.Scan() {
+			fields := strings.Fields(sc.Text())
+			if len(fields) < 2 {
+				continue
+			}
+			name := strings.TrimPrefix(fields[1], "*")
+			if name == asset {
+				return fields[0], true, nil
+			}
+		}
+		return "", false, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("没有可用的地址")
+	}
+	return "", false, lastErr
+}
+
+// ---------- 切换与删除 ----------
+
+func (s *server) handleVersionActivate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Version string `json:"version"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(body.Version), "v")
+	p := s.versionPath(ver)
+	if fi, err := os.Stat(p); err != nil || fi.IsDir() {
+		writeErr(w, http.StatusNotFound, "该版本尚未安装")
+		return
+	}
+
+	oldBin := s.store.Get().MagpieBin
+	if _, err := s.store.Update(func(c *Config) error {
+		c.MagpieBin = p
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存失败："+err.Error())
+		return
+	}
+	logInfo("magpie 已切换到 %s（%s）", ver, p)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	st := s.mgr.Status(ctx)
+	needRestart := st.Running
+	if st.Running && st.Managed && oldBin != p {
+		go func() {
+			if err := s.mgr.Restart(); err != nil {
+				logError("切换版本后重启 magpie 失败：%v", err)
+				return
+			}
+			s.mgr.waitReady(90 * time.Second)
+		}()
+		needRestart = false
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"version":     ver,
+		"needRestart": needRestart,
+	})
+}
+
+func (s *server) handleVersionDelete(w http.ResponseWriter, r *http.Request) {
+	ver := strings.TrimPrefix(strings.TrimSpace(r.PathValue("version")), "v")
+	if ver == "" || strings.ContainsAny(ver, `/\`) || strings.Contains(ver, "..") {
+		writeErr(w, http.StatusBadRequest, "版本号不合法")
+		return
+	}
+	cfg := s.store.Get()
+	dir := filepath.Join(s.versionsDir(), ver)
+	if same, _ := filepath.Abs(s.versionPath(ver)); same == cfg.MagpieBin {
+		writeErr(w, http.StatusBadRequest, "当前正在使用这个版本，先切换到别的版本再删除")
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		writeErr(w, http.StatusInternalServerError, "删除失败："+err.Error())
+		return
+	}
+	logInfo("已删除 magpie 版本 %s", ver)
+	remoteCache = nil
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

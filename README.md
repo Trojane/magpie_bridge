@@ -16,10 +16,10 @@
 ### 概览
 
 - **magpie 服务**：运行状态、PID、版本、模型数量、运行时间、主机名；CPU / 内存（Linux 下从 `/proc` 读，其它平台隐藏）。控制台启动的 magpie 可以直接停止 / 重启；不是控制台启动的，只提示「请用系统方式停止」——绝不越权去 kill 别人的进程。
-- **版本**：当前 magpie 版本与 GitHub 最新 release 对比，有更新时可直接看发布说明。
+- **版本**：显示正在运行的 magpie 版本与 GitHub 最新 release；「版本管理」里可以直接下载、切换、删除 magpie 版本（下载校验 SHA256，切换后自动重启由控制台启动的 magpie）。
 - **额度**：各 provider 的订阅窗口、剩余百分比、重置时间、按当前消耗速度的预计用完时间。
 - **用量统计**：近 7 天 / 30 天的请求数、错误数、积分、花费、token 进出、缓存命中、平均首字延迟；展开可看最近 12 条请求明细。
-- **访问记录**：谁在什么时间访问过控制台（IP + 客户端），最多保留 10 条，默认折叠只显示最近 2 条。
+- **访问 magpie 记录**：从 magpie 的 `usage.jsonl` 聚合出谁（IP + 客户端）在什么时候调用过网关、调用次数与最近模型，最多保留 10 条，默认折叠只显示最近 2 条。控制台自己的访问不记录——它由飞牛统一网关鉴权。
 
 ### 目录
 
@@ -34,8 +34,8 @@
 - **magpie 连接**：网关地址、访问密钥。
 - **magpie 进程**：是否允许控制台管理进程、可执行文件路径、启动参数（一行一个）。
 - **路径**：magpie 数据目录、日志文件、备份目录、控制台数据目录（只读）。
-- **控制台**：版本、是否自动检查 magpie 更新。
-- **安全**：修改登录口令、退出登录。
+- **更新与网络**：GitHub 加速源（内置常用源 + 自定义）、网络代理（http / https / socks5）、是否自动检查 magpie 更新。
+- 页脚只显示鹊桥塔版本号。控制台没有账号体系：登录交给飞牛统一网关，直接访问时只监听 `127.0.0.1`。
 
 ### 日志
 
@@ -57,8 +57,9 @@
 ┌───────────────▼─────────────────────────────┐
 │ magpie-console（Go，单二进制，纯标准库）      │
 │   ├─ 静态资源：go:embed 前端产物              │
-│   ├─ 会话鉴权：HttpOnly cookie + HMAC 签名    │
-│   ├─ 采集：magpie HTTP API + 日志文件 tail    │
+│   ├─ 鉴权：交给飞牛统一网关（unix socket）    │
+│   ├─ 采集：magpie HTTP API + usage.jsonl      │
+│   ├─ 版本：下载 / 校验 / 切换 magpie 二进制   │
 │   └─ 管理：数据目录、备份、进程启停            │
 └───────────────┬─────────────────────────────┘
                 │ http://127.0.0.1:3425
@@ -70,7 +71,7 @@
 几个刻意的设计取舍：
 
 - **控制台不托管 magpie 的生命周期。** magpie 可能由用户手动启动、由桌面版托盘常驻、或由 systemd 管理。控制台只做「能 HTTP 连上就算在跑」，连不上时才允许用配置里的命令拉起它。这样控制台自身出问题也不会把 magpie 弄挂。
-- **数据全部来自 magpie 自己的接口**（`/v1/magpie/usage`、`/v1/magpie/quotas`、`/v1/models` 等），不直接解析 magpie 的内部文件格式，避免 magpie 升级后控制台跟着坏。
+- **用量与额度来自 magpie 自己的接口**（`/v1/magpie/usage`、`/v1/magpie/quotas`、`/v1/models` 等）；只有「访问 magpie 记录」需要读 magpie 数据目录里的 `usage.jsonl`——因为接口返回的请求明细不含 `client_ip`，而文件是 append-only 的明文 JSONL，读取时只取末尾 512KB 并跳过坏行，格式变化最多让这个卡片变空，不影响其它功能。
 - **日志是「tail 文件 + 结构化输出」的混合流。** 控制台自己的日志走 ring buffer（内存 4000 条）+ 文件；magpie 的日志按 300ms 轮询增量读取，首次只读末尾 128KB。两边都通过 SSE 推送快照，前端整份替换，重连后能自愈。
 - **SSE 而不是轮询。** 后端推、前端收，省电且移动端更稳；响应头带 `X-Accel-Buffering: no`，否则飞牛网关 / nginx 会把事件攒成一批再发，表现为「要等 30 秒才出结果」。
 - **同时监听 TCP 与 unix socket。** 飞牛网关（`trim_http_cgi`）不连端口，而是连应用目录下的 `magpieconsole.sock`（由 `app/ui/config` 的 `gatewaySocket` 指定）。少一个监听，桌面点开就是 Bad Gateway，所以这两个名字必须一致，`tools/build_fpk.py` 里有对应的自检。
@@ -84,21 +85,24 @@ magpie-console/
 │   ├── magpie-console-go/
 │   │   ├── backend/                 Go 后端（纯标准库）
 │   │   │   ├── main.go              入口、中间件、优雅关闭
-│   │   │   ├── api.go               路由表与会话鉴权
+│   │   │   ├── api.go               路由表
 │   │   │   ├── handlers.go          各接口实现
 │   │   │   ├── magpie.go            magpie API 客户端
 │   │   │   ├── magpie_manager.go    进程探测与启停
 │   │   │   ├── logging.go           日志 ring buffer 与 magpie 日志 tail
-│   │   │   ├── visitors.go          访问记录与 SSE 封装
+│   │   │   ├── magpie_access.go     访问 magpie 记录（读 usage.jsonl）与 SSE 封装
+│   │   │   ├── versions.go           magpie 版本下载 / 校验 / 切换
+│   │   │   ├── netclient.go          HTTP 客户端（代理 / 加速源）
 │   │   │   ├── backup.go            备份、恢复、更新检查
+│   │   │   ├── http_helpers.go      JSON / IP / 错误输出
 │   │   │   ├── static.go            嵌入资源与 SPA 兜底
-│   │   │   ├── config.go            配置读写与口令哈希
+│   │   │   ├── config.go            配置读写
 │   │   │   ├── detect.go            自动探测 magpie 路径
 │   │   │   ├── sysinfo.go           CPU / 内存 / 进程启动时间
 │   │   │   └── embed/               构建时拷入的前端产物
 │   │   └── frontend/                Vue 前端
 │   │       └── src/
-│   │           ├── views/           概览 / 目录 / 设置 / 日志 / 登录
+│   │           ├── views/           概览 / 目录 / 设置 / 日志
 │   │           ├── components/      卡片、弹窗、页头
 │   │           ├── composables/     SSE、主题、i18n、弹窗可访问性
 │   │           ├── stores/          toast、日志清除状态
@@ -139,12 +143,12 @@ go build -o magpie-console .
 ./magpie-console --addr 127.0.0.1:8100 --no-open
 ```
 
-默认口令是 `magpie-console`，首次登录后请在「设置 → 安全」里改掉。
+控制台没有登录口令：直接访问时只监听 `127.0.0.1`，通过飞牛网关访问时由网关统一鉴权。
 
 | 参数 | 环境变量 | 说明 |
 | --- | --- | --- |
-| `--addr` | `MAGPIE_CONSOLE_ADDR` | 监听地址，默认 `0.0.0.0:8100` |
-| `--data` | `MAGPIE_CONSOLE_DATA` | 控制台数据目录（配置、会话、日志） |
+| `--addr` | `MAGPIE_CONSOLE_ADDR` | 监听地址，默认 `127.0.0.1:8100` |
+| `--data` | `MAGPIE_CONSOLE_DATA` | 控制台数据目录（配置、日志、已下载的 magpie 版本） |
 | `--base` | `MAGPIE_CONSOLE_BASE` | 挂在反代子路径下时的前缀，如 `/app/magpieconsole` |
 | `--sock` | `MAGPIE_CONSOLE_SOCK` | 额外监听的 unix socket 路径（飞牛网关通过它访问应用） |
 | `--no-open` | `MAGPIE_CONSOLE_NO_OPEN` | 不自动打开浏览器 |
