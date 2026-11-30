@@ -1,0 +1,9 @@
+#!/bin/bash
+set -u
+
+# 「设置 → 修改配置」入口。控制台的所有设置都在网页里改（写入 var/config.json），
+# 所以这里不需要再收集任何字段，只把页面地址打印出来供平台展示。
+APPDIR="${TRIM_APPDEST:-$(CDPATH= cd -- "$(dirname -- "$0")/../app" && pwd)}"
+PORT="${TRIM_SERVICE_PORT:-8100}"
+echo "http://127.0.0.1:${PORT}/"
+exit 0

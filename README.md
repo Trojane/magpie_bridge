@@ -1,0 +1,160 @@
+# 鹊桥塔 · Magpie 控制台
+
+[magpie](https://github.com/yetone/magpie) 是一个本地 LLM 网关：它把多个订阅账号、API Key 聚合成一套 OpenAI / Anthropic / Gemini 兼容接口。鹊桥塔是它的**观察面板**——看它是否在跑、额度还剩多少、最近的请求长什么样、日志里有没有异常，以及管理 magpie 的数据目录与备份。
+
+它不替代 magpie 自带的网页界面（那个界面管 providers、routing、plugins），而是补上运维视角：一个能长期挂在飞牛 NAS 上、手机上也能打开的轻量控制台。
+
+- 中文名：鹊桥塔
+- 英文名：Magpie Console
+- 包名：`magpieconsole`
+- 默认端口：`8100`
+
+## 功能
+
+只保留四个页签，每个页签只做一件事。
+
+### 概览
+
+- **magpie 服务**：运行状态、PID、版本、模型数量、运行时间、主机名；CPU / 内存（Linux 下从 `/proc` 读，其它平台隐藏）。控制台启动的 magpie 可以直接停止 / 重启；不是控制台启动的，只提示「请用系统方式停止」——绝不越权去 kill 别人的进程。
+- **版本**：当前 magpie 版本与 GitHub 最新 release 对比，有更新时可直接看发布说明。
+- **额度**：各 provider 的订阅窗口、剩余百分比、重置时间、按当前消耗速度的预计用完时间。
+- **用量统计**：近 7 天 / 30 天的请求数、错误数、积分、花费、token 进出、缓存命中、平均首字延迟；展开可看最近 12 条请求明细。
+- **访问记录**：谁在什么时间访问过控制台（IP + 客户端），最多保留 10 条，默认折叠只显示最近 2 条。
+
+### 目录
+
+- **magpie 数据目录**：只读展示，含文件数与占用大小。
+- **备份目录**：可改；改了之后旧备份会自动搬到新目录。
+- **工作目录**：任意目录可设为工作目录。
+- **自定义目录**：手动添加、加备注、移除。
+- **备份 / 恢复**：把 magpie 数据目录打成 `tar.gz`（跳过 `node_modules`、`mcp-npm`、`.git` 这类可重建内容）；恢复前会自动先存一份 `before-restore-*.tar.gz`，恢复错了还能退回来。
+
+### 设置
+
+- **magpie 连接**：网关地址、访问密钥。
+- **magpie 进程**：是否允许控制台管理进程、可执行文件路径、启动参数（一行一个）。
+- **路径**：magpie 数据目录、日志文件、备份目录、控制台数据目录（只读）。
+- **控制台**：版本、是否自动检查 magpie 更新。
+- **安全**：修改登录口令、退出登录。
+
+### 日志
+
+- 控制台自身的结构化日志（`[MagpieConsole] 时间 [级别] 消息`）与 magpie 的原始日志（`[Magpie] ...`）合并在一条时间线上。
+- 按级别（INFO / WARN / ERROR）与来源（控制台 / magpie）筛选，按钮上带条数。
+- 「清除」只隐藏当前已有的内容，**切页、刷新后依然保持清除状态**（存在 sessionStorage），新增日志照常显示；只有点「显示全部」才恢复。
+- 自动滚动可关；断流超过 8 秒才提示，避免切后台时闪一下。
+- 可一键导出（控制台日志 + magpie 日志尾部 2MB）。
+
+## 技术架构
+
+```
+┌─────────────────────────────────────────────┐
+│ 浏览器 / 飞牛 App                            │
+│   Vue 3 + TypeScript + Vite + Pinia         │
+│   Tailwind CSS 4（@theme 设计令牌）          │
+└───────────────┬─────────────────────────────┘
+                │ 同源 HTTP + SSE（长连接）
+┌───────────────▼─────────────────────────────┐
+│ magpie-console（Go，单二进制，纯标准库）      │
+│   ├─ 静态资源：go:embed 前端产物              │
+│   ├─ 会话鉴权：HttpOnly cookie + HMAC 签名    │
+│   ├─ 采集：magpie HTTP API + 日志文件 tail    │
+│   └─ 管理：数据目录、备份、进程启停            │
+└───────────────┬─────────────────────────────┘
+                │ http://127.0.0.1:3425
+┌───────────────▼─────────────────────────────┐
+│ magpie 网关（独立进程，由用户或系统启动）      │
+└─────────────────────────────────────────────┘
+```
+
+几个刻意的设计取舍：
+
+- **控制台不托管 magpie 的生命周期。** magpie 可能由用户手动启动、由桌面版托盘常驻、或由 systemd 管理。控制台只做「能 HTTP 连上就算在跑」，连不上时才允许用配置里的命令拉起它。这样控制台自身出问题也不会把 magpie 弄挂。
+- **数据全部来自 magpie 自己的接口**（`/v1/magpie/usage`、`/v1/magpie/quotas`、`/v1/models` 等），不直接解析 magpie 的内部文件格式，避免 magpie 升级后控制台跟着坏。
+- **日志是「tail 文件 + 结构化输出」的混合流。** 控制台自己的日志走 ring buffer（内存 4000 条）+ 文件；magpie 的日志按 300ms 轮询增量读取，首次只读末尾 128KB。两边都通过 SSE 推送快照，前端整份替换，重连后能自愈。
+- **SSE 而不是轮询。** 后端推、前端收，省电且移动端更稳；响应头带 `X-Accel-Buffering: no`，否则飞牛网关 / nginx 会把事件攒成一批再发，表现为「要等 30 秒才出结果」。
+- **前端零 UI 框架。** 只有 Vue + Tailwind，图标是内联 SVG（`src/utils/icons.ts`），没有图标库、没有组件库、没有 Web 字体，首屏 gzip 后约 60KB。
+
+### 目录结构
+
+```
+magpie-console/
+├── src/
+│   ├── magpie-console-go/
+│   │   ├── backend/                 Go 后端（纯标准库）
+│   │   │   ├── main.go              入口、中间件、优雅关闭
+│   │   │   ├── api.go               路由表与会话鉴权
+│   │   │   ├── handlers.go          各接口实现
+│   │   │   ├── magpie.go            magpie API 客户端
+│   │   │   ├── magpie_manager.go    进程探测与启停
+│   │   │   ├── logging.go           日志 ring buffer 与 magpie 日志 tail
+│   │   │   ├── visitors.go          访问记录与 SSE 封装
+│   │   │   ├── backup.go            备份、恢复、更新检查
+│   │   │   ├── static.go            嵌入资源与 SPA 兜底
+│   │   │   ├── config.go            配置读写与口令哈希
+│   │   │   ├── detect.go            自动探测 magpie 路径
+│   │   │   ├── sysinfo.go           CPU / 内存 / 进程启动时间
+│   │   │   └── embed/               构建时拷入的前端产物
+│   │   └── frontend/                Vue 前端
+│   │       └── src/
+│   │           ├── views/           概览 / 目录 / 设置 / 日志 / 登录
+│   │           ├── components/      卡片、弹窗、页头
+│   │           ├── composables/     SSE、主题、i18n、弹窗可访问性
+│   │           ├── stores/          toast、日志清除状态
+│   │           └── utils/           图标、格式化
+│   └── magpie-console-fpk/          飞牛 FPK 外壳
+│       ├── manifest                 应用元数据
+│       ├── cmd/                     安装 / 启动 / 停止 / 卸载脚本
+│       ├── config/                  权限与共享目录声明
+│       └── wizard/                  安装与卸载向导
+├── tools/
+│   ├── build.py                     前端构建 + 后端交叉编译 + 打包
+│   └── build_fpk.py                 FPK 打包与自检
+└── docs/
+```
+
+## 构建
+
+需要 Go 1.22+、Node 20+、Python 3.9+。
+
+```bash
+python tools/build.py                 # x86 与 arm 全量构建
+python tools/build.py --arch x86      # 只出 x86
+python tools/build.py --skip-frontend # 前端没改时跳过
+```
+
+产物在 `dist-fpk/magpieconsole_<平台>_<版本>.fpk`，脚本最后会打印字节数与 SHA-256。
+
+Go 不在 PATH 上时可以指定：
+
+```bash
+GO_BIN=/path/to/go python tools/build.py
+```
+
+## 直接运行（不打包）
+
+```bash
+cd src/magpie-console-go/backend
+go build -o magpie-console .
+./magpie-console --addr 127.0.0.1:8100 --no-open
+```
+
+默认口令是 `magpie-console`，首次登录后请在「设置 → 安全」里改掉。
+
+| 参数 | 环境变量 | 说明 |
+| --- | --- | --- |
+| `--addr` | `MAGPIE_CONSOLE_ADDR` | 监听地址，默认 `0.0.0.0:8100` |
+| `--data` | `MAGPIE_CONSOLE_DATA` | 控制台数据目录（配置、会话、日志） |
+| `--base` | `MAGPIE_CONSOLE_BASE` | 挂在反代子路径下时的前缀，如 `/app/magpieconsole` |
+| `--no-open` | `MAGPIE_CONSOLE_NO_OPEN` | 不自动打开浏览器 |
+| `--version` | | 打印版本号 |
+
+magpie 自身的位置也可以用环境变量指定：`MAGPIE_BIN`、`MAGPIE_CONFIG`、`MAGPIE_LOG`。不指定就按平台惯例自动探测。
+
+## 版本号
+
+`a.b.c`（主版本.功能.修复）：修 bug 时 `c+1`，加功能时 `b+1` 且 `c` 归零，主版本由维护者决定。每次发布同步改 `src/magpie-console-fpk/manifest` 的 `version`，构建脚本会把它注入二进制的 `main.consoleVersion`。
+
+## 许可
+
+GPL-3.0。

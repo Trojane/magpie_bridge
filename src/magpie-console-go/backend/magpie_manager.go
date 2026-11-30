@@ -1,0 +1,308 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+// MagpieProcess 管理 magpie 网关进程：探测是否在跑、启动、停止、重启。
+//
+// 重要设计取舍：控制台**不托管** magpie 的生命周期作为唯一方式。
+// magpie 可能由用户手动 `magpie` 启动、由桌面版托盘常驻、或由 systemd 管理；
+// 控制台只做「尽力而为」：能通过 HTTP 连上就算运行中，连不上时才允许用配置里的
+// 命令去拉起它。这样控制台自身故障不会把用户的 magpie 弄挂。
+
+type MagpieStatus struct {
+	Running   bool       `json:"running"`
+	Managed   bool       `json:"managed"`   // 是否由控制台启动
+	PID       int        `json:"pid"`
+	Version   string     `json:"version"`
+	Serves    string     `json:"serves"`
+	Window    bool       `json:"window"`
+	Models    int        `json:"models"`
+	MCPHub    bool       `json:"mcpHub"`
+	Addr      string     `json:"addr"`
+	URL       string     `json:"url"`
+	StartedAt *time.Time `json:"startedAt"`
+	UptimeSec int64      `json:"uptimeSec"`
+	Error     string     `json:"error,omitempty"`
+	// 控制台自身
+	ConsolePID      int     `json:"consolePid"`
+	ConsoleUptimeSec int64  `json:"consoleUptimeSec"`
+	ConsoleVersion  string  `json:"consoleVersion"`
+	CPUPercent      float64 `json:"cpuPercent"`
+	MemUsedMB       float64 `json:"memUsedMB"`
+	MemTotalMB      float64 `json:"memTotalMb"`
+	Hostname        string  `json:"hostname"`
+}
+
+type MagpieManager struct {
+	store  *ConfigStore
+	client *MagpieClient
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	// 由控制台启动时记下启动时间，用于算运行时长
+	startedAt time.Time
+	consoleStart time.Time
+	lastErr   string
+	subs      map[chan struct{}]struct{}
+	subsMu    sync.Mutex
+}
+
+var magpieMgr *MagpieManager
+
+func newMagpieManager(store *ConfigStore, client *MagpieClient) *MagpieManager {
+	return &MagpieManager{
+		store:        store,
+		client:       client,
+		consoleStart: time.Now(),
+		subs:         map[chan struct{}]struct{}{},
+	}
+}
+
+func (m *MagpieManager) notify() {
+	m.subsMu.Lock()
+	defer m.subsMu.Unlock()
+	for ch := range m.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (m *MagpieManager) subscribe() (chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	m.subsMu.Lock()
+	m.subs[ch] = struct{}{}
+	m.subsMu.Unlock()
+	return ch, func() {
+		m.subsMu.Lock()
+		delete(m.subs, ch)
+		m.subsMu.Unlock()
+	}
+}
+
+// Status 汇总当前状态。先走 HTTP 探活（最可靠），失败再看进程表。
+func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
+	cfg := m.store.Get()
+	st := MagpieStatus{
+		URL:              cfg.MagpieURL,
+		ConsolePID:       os.Getpid(),
+		ConsoleUptimeSec: int64(time.Since(m.consoleStart).Seconds()),
+		ConsoleVersion:   consoleVersion,
+	}
+	host, _ := os.Hostname()
+	st.Hostname = host
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	info, err := m.client.Info(ctx)
+	if err == nil && info != nil {
+		st.Running = true
+		st.PID = info.PID
+		st.Version = info.Version
+		st.Serves = info.Serves
+		st.Window = info.Window
+		st.Models = info.Models
+		st.MCPHub = info.MCPHub
+		st.Addr = cfg.MagpieURL
+		if t := procStartTime(info.PID); !t.IsZero() {
+			up := time.Since(t)
+			st.StartedAt = &t
+			st.UptimeSec = int64(up.Seconds())
+		} else if t := gatewayStartedAt(cfg.MagpieDataDir); !t.IsZero() {
+			// 非 Linux 平台读不到 /proc，退回 magpie 自己写在 gateway.json 里的启动时间
+			up := time.Since(t)
+			st.StartedAt = &t
+			st.UptimeSec = int64(up.Seconds())
+		}
+		st.CPUPercent = sysCPU.sample()
+		st.MemUsedMB = procRSSMB(info.PID)
+		_, st.MemTotalMB = readMemInfo()
+		m.mu.Lock()
+		m.lastErr = ""
+		m.mu.Unlock()
+		return st
+	}
+
+	// HTTP 不通：把错误记下来，供概览页显示「为什么连不上」。
+	st.Error = "无法连接 magpie 网关：" + err.Error()
+	m.mu.Lock()
+	m.lastErr = st.Error
+	m.mu.Unlock()
+	return st
+}
+
+// Start 用配置里的可执行文件与参数拉起 magpie。
+func (m *MagpieManager) Start() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.cmd != nil && m.cmd.Process != nil {
+		if err := m.cmd.Process.Signal(os.Signal(nil)); err == nil {
+			return errors.New("magpie 已经在运行")
+		}
+	}
+
+	cfg := m.store.Get()
+	bin := cfg.MagpieBin
+	if bin == "" {
+		return errMagpieNotFound
+	}
+	if fi, err := os.Stat(bin); err != nil || fi.IsDir() {
+		return fmt.Errorf("magpie 可执行文件不存在：%s", bin)
+	}
+	args := cfg.MagpieArgs
+	if len(args) == 0 {
+		args = []string{"web", "--no-open", "--addr", "127.0.0.1:3425"}
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Env = os.Environ()
+	if cfg.MagpieDataDir != "" {
+		cmd.Env = append(cmd.Env, "MAGPIE_CONFIG="+cfg.MagpieDataDir)
+	}
+	if cfg.MagpieKey != "" {
+		cmd.Env = append(cmd.Env, "MAGPIE_WEB_KEY="+cfg.MagpieKey)
+	}
+	cmd.Dir = filepath.Dir(bin)
+	// 子进程输出透传到日志流（RAW 级别），这样「日志」页能看到 magpie 的启动过程。
+	cmd.Stdout = logs
+	cmd.Stderr = logs
+	detachProcess(cmd)
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("启动 magpie 失败: %w", err)
+	}
+	m.cmd = cmd
+	m.startedAt = time.Now()
+	logInfo("已启动 magpie（pid %d）", cmd.Process.Pid)
+	m.notify()
+
+	go func() {
+		err := cmd.Wait()
+		m.mu.Lock()
+		if m.cmd == cmd {
+			m.cmd = nil
+		}
+		m.mu.Unlock()
+		if err != nil {
+			logWarn("magpie 进程退出：%v", err)
+		} else {
+			logInfo("magpie 进程已退出")
+		}
+		m.notify()
+	}()
+	return nil
+}
+
+// Stop 停止 magpie。优先优雅信号，超时后强杀。
+func (m *MagpieManager) Stop() error {
+	m.mu.Lock()
+	cmd := m.cmd
+	m.mu.Unlock()
+
+	if cmd == nil || cmd.Process == nil {
+		// 不是控制台启动的：只能提示用户手动处理，或按 PID 发信号。
+		return errors.New("magpie 不是由控制台启动的，请用系统方式停止（或关闭 magpie 窗口）")
+	}
+	logInfo("正在停止 magpie（pid %d）", cmd.Process.Pid)
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		if runtime.GOOS == "windows" {
+			_ = cmd.Process.Kill()
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(8 * time.Second):
+		logWarn("magpie 未在 8 秒内退出，强制结束")
+		_ = cmd.Process.Kill()
+	}
+	m.notify()
+	return nil
+}
+
+func (m *MagpieManager) Restart() error {
+	if err := m.Stop(); err != nil {
+		// 停止失败也继续尝试启动 —— 用户点「重启」的意图很明确。
+		logWarn("停止时出错：%v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	return m.Start()
+}
+
+// waitReady 轮询到 magpie 可用为止，最多 timeout。
+func (m *MagpieManager) waitReady(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := m.client.Ping(ctx)
+		cancel()
+		if err == nil {
+			return true
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return false
+}
+
+// detachProcess 让子进程不随控制台一起退出（Unix 用新会话）。
+func detachProcess(cmd *exec.Cmd) {
+	setSysProcAttr(cmd)
+}
+
+// gatewayStartedAt 读 magpie 自己写在数据目录里的 gateway.json，取它的启动时间。
+// 桌面版 magpie 会写这个文件（{"addr","pid","started","version","host"}），
+// 在没有 /proc 的平台上（Windows、macOS）这是唯一能拿到运行时间的来源。
+func gatewayStartedAt(dataDir string) time.Time {
+	if dataDir == "" {
+		return time.Time{}
+	}
+	b, err := os.ReadFile(filepath.Join(dataDir, "gateway.json"))
+	if err != nil {
+		return time.Time{}
+	}
+	var g struct {
+		Started string `json:"started"`
+	}
+	if json.Unmarshal(b, &g) != nil || g.Started == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, g.Started)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// expandPath 处理 ~ 与相对路径。
+func expandPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return p
+}

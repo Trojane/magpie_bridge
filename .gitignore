@@ -1,0 +1,25 @@
+# 构建产物
+/dist-fpk/
+/dist-test/
+*.fpk
+
+# 前端
+node_modules/
+/src/magpie-console-go/frontend/dist/
+
+# 后端嵌入的前端产物（由 tools/build.py 生成）
+/src/magpie-console-go/backend/embed/*
+!/src/magpie-console-go/backend/embed/.gitkeep
+
+# 打包进 FPK 的二进制（由 tools/build.py 生成）
+/src/magpie-console-fpk/app/bin/magpie-console
+
+# 运行时数据
+/data/
+*.log
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

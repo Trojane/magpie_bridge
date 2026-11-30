@@ -1,0 +1,15 @@
+{
+  ".url": {
+    "magpieconsole.console": {
+      "title": "鹊桥塔",
+      "icon": "images/icon-{0}.png",
+      "type": "iframe",
+      "protocol": "http",
+      "port": "",
+      "url": "/app/magpieconsole",
+      "allUsers": false,
+      "gatewaySocket": "magpieconsole.sock",
+      "gatewayPrefix": "/app/magpieconsole"
+    }
+  }
+}

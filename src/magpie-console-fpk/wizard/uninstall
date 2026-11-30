@@ -1,0 +1,22 @@
+[
+  {
+    "stepTitle": "卸载鹊桥塔",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "卸载会停止鹊桥塔服务。鹊桥塔只是 magpie 的观察者：卸载不会停止、也不会删除 magpie 本身，你的模型账号、订阅与用量数据都在 magpie 里，不受影响。"
+      },
+      {
+        "type": "radio",
+        "field": "remove_data",
+        "label": "如何处理鹊桥塔自己的数据（配置、口令、访问记录、日志）？",
+        "initValue": "keep",
+        "options": [
+          { "label": "保留数据（重新安装后配置仍在，推荐）", "value": "keep" },
+          { "label": "仅保留备份数据（删掉配置与日志，保留备份目录里的 .tar.gz）", "value": "backup" },
+          { "label": "删除全部数据", "value": "remove" }
+        ]
+      }
+    ]
+  }
+]
