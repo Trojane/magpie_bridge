@@ -15,6 +15,7 @@ type server struct {
 	mgr     *MagpieManager
 	baseURL string
 	install *installJob
+	backup  *backupJob
 }
 
 func newServer(store *ConfigStore) *server {
@@ -26,6 +27,7 @@ func newServer(store *ConfigStore) *server {
 		client:  client,
 		mgr:     mgr,
 		install: &installJob{},
+		backup:  &backupJob{},
 	}
 }
 
@@ -67,10 +69,11 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/directories", s.handleDirectories)
 	mux.HandleFunc("POST /api/directories", s.handleDirectoryAdd)
 	mux.HandleFunc("DELETE /api/directories/{id}", s.handleDirectoryRemove)
-	mux.HandleFunc("POST /api/directories/workspace", s.handleWorkspaceSet)
 
 	mux.HandleFunc("GET /api/backups", s.handleBackups)
 	mux.HandleFunc("POST /api/backups", s.handleBackupCreate)
+	mux.HandleFunc("GET /api/backups/status", s.handleBackupStatus)
+	mux.HandleFunc("POST /api/backups/cancel", s.handleBackupCancel)
 	mux.HandleFunc("POST /api/backups/restore", s.handleBackupRestore)
 	mux.HandleFunc("DELETE /api/backups/{name}", s.handleBackupDelete)
 
@@ -79,6 +82,7 @@ func (s *server) routes() http.Handler {
 	// magpie 版本管理：本地已安装 + 远程可选，下载后切换
 	mux.HandleFunc("GET /api/versions", s.handleVersions)
 	mux.HandleFunc("POST /api/versions/install", s.handleVersionInstall)
+	mux.HandleFunc("POST /api/versions/install/cancel", s.handleVersionInstallCancel)
 	mux.HandleFunc("GET /api/versions/install/status", s.handleVersionInstallStatus)
 	mux.HandleFunc("POST /api/versions/activate", s.handleVersionActivate)
 	mux.HandleFunc("DELETE /api/versions/{version}", s.handleVersionDelete)

@@ -81,6 +81,9 @@ async function pollInstall() {
       emit('changed')
     } else if (st.phase === 'error') {
       toast.show(t('version_install_failed', { error: st.error || t('common_unknown') }), 'error')
+    } else if (st.phase === 'cancelled') {
+      // 取消是用户主动的，不用报错；列表里该版本仍然是「可下载」
+      await load(true)
     }
     busyVersion.value = ''
   } catch {
@@ -105,6 +108,24 @@ async function installVersion(version: string) {
   } catch (e) {
     busyVersion.value = ''
     toast.show((e as Error).message || t('common_op_failed'), 'error')
+  }
+}
+
+// 取消下载：后端把 phase 置成 cancelled 并取消请求的 context，正在写的 .part 会被删掉。
+// 这里不立刻清 busyVersion，等轮询看到 phase 变成 cancelled 再收尾，避免状态闪一下。
+const cancelling = ref(false)
+
+async function cancelInstall() {
+  if (cancelling.value) return
+  cancelling.value = true
+  try {
+    await api.cancelInstall()
+    toast.show(t('version_cancelled', { version: busyVersion.value }), 'info')
+  } catch (e) {
+    toast.show((e as Error).message || t('common_op_failed'), 'error')
+  } finally {
+    cancelling.value = false
+    void pollInstall()
   }
 }
 
@@ -296,11 +317,19 @@ onBeforeUnmount(stopPolling)
           </div>
         </div>
 
-        <!-- 下载进度：固定在顶部，切到列表任何位置都能看见 -->
+        <!-- 下载进度：固定在顶部，切到列表任何位置都能看见；右侧随时可取消 -->
         <div v-if="install && install.running" class="mt-4 shrink-0">
-          <div class="flex items-center justify-between text-xs text-ink-soft mb-1.5">
-            <span>{{ installLabel }}</span>
-            <span class="font-mono">{{ progressPct }}%</span>
+          <div class="flex items-center justify-between gap-3 text-xs text-ink-soft mb-1.5">
+            <span class="min-w-0 truncate">{{ installLabel }}</span>
+            <span class="flex items-center gap-3 shrink-0">
+              <span class="font-mono">{{ progressPct }}%</span>
+              <button
+                class="g-btn-danger !h-7 !px-2 !text-[11px]"
+                :disabled="cancelling"
+                @click="cancelInstall">
+                {{ cancelling ? t('version_cancelling') : t('version_cancel') }}
+              </button>
+            </span>
           </div>
           <div class="h-1.5 rounded-full bg-black/[0.06] dark:bg-white/[0.08] overflow-hidden">
             <div class="h-full bg-brand transition-all duration-300" :style="{ width: progressPct + '%' }"></div>
@@ -352,9 +381,14 @@ onBeforeUnmount(stopPolling)
                 <span v-else-if="v.published" class="text-xs text-ink-faint hidden sm:inline">{{ t('version_published', { time: formatDateTime(v.published) }) }}</span>
 
                 <span class="ml-auto flex items-center gap-2">
-                  <!-- 安装中：显示进度，取消交给后端单例；不提供删除，避免与下载冲突 -->
+                  <!-- 安装中：显示进度 + 取消；不提供删除，避免与下载冲突 -->
                   <template v-if="busyVersion === v.version && install?.running">
                     <span class="font-mono text-xs text-ink-soft">{{ progressPct }}%</span>
+                    <button
+                      class="g-btn-ghost !h-8 !px-3 !text-xs text-danger-ink"
+                      :disabled="cancelling"
+                      @click="cancelInstall"
+                    >{{ cancelling ? t('version_cancelling') : t('version_cancel') }}</button>
                   </template>
                   <template v-else>
                     <button

@@ -342,11 +342,11 @@ type PublicSettings struct {
 	ManageMagpie  bool       `json:"manageMagpie"`
 	MagpieUIMode  string     `json:"magpieUiMode"`
 	BackupDir     string     `json:"backupDir"`
-	WorkspaceDir  string     `json:"workspaceDir"`
 	ExtraDirs     []ExtraDir `json:"extraDirs"`
 	UpdateCheck   bool       `json:"updateCheck"`
 	GithubMirror  string     `json:"githubMirror"`
 	HttpProxy     string     `json:"httpProxy"`
+	MagpieProxy   string     `json:"magpieProxy"`
 	ConsoleVersion string    `json:"consoleVersion"`
 	DataDir       string     `json:"dataDir"`
 	MagpieWebURL  string     `json:"magpieWebUrl"`
@@ -362,11 +362,11 @@ func (s *server) publicSettings() PublicSettings {
 		ManageMagpie:   cfg.ManageMagpie,
 		MagpieUIMode:   cfg.magpieUIMode(),
 		BackupDir:      cfg.BackupDir,
-		WorkspaceDir:   cfg.WorkspaceDir,
 		ExtraDirs:      cfg.ExtraDirs,
 		UpdateCheck:    cfg.UpdateCheck,
 		GithubMirror:   cfg.GithubMirror,
 		HttpProxy:      cfg.HttpProxy,
+		MagpieProxy:    cfg.MagpieProxy,
 		ConsoleVersion: consoleVersion,
 		DataDir:        s.store.Dir(),
 		MagpieWebURL:   s.baseURL + magpieWebPath + "/",
@@ -405,14 +405,18 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		if d := expandPath(body.BackupDir); d != "" {
 			c.BackupDir = d
 		}
-		c.WorkspaceDir = expandPath(body.WorkspaceDir)
 		c.UpdateCheck = body.UpdateCheck
 		c.GithubMirror = normalizeMirror(body.GithubMirror)
-		proxy := strings.TrimSpace(body.HttpProxy)
-		if proxy != "" && !strings.HasPrefix(proxy, "http://") && !strings.HasPrefix(proxy, "https://") && !strings.HasPrefix(proxy, "socks5://") {
-			return fmt.Errorf("代理地址必须以 http://、https:// 或 socks5:// 开头")
+		proxy, err := normalizeProxy(body.HttpProxy)
+		if err != nil {
+			return fmt.Errorf("鹊桥代理：%w", err)
 		}
 		c.HttpProxy = proxy
+		mproxy, err := normalizeProxy(body.MagpieProxy)
+		if err != nil {
+			return fmt.Errorf("magpie 代理：%w", err)
+		}
+		c.MagpieProxy = mproxy
 		return nil
 	})
 	if err != nil {
@@ -473,7 +477,7 @@ type DirEntry struct {
 	ID        string    `json:"id"`
 	Path      string    `json:"path"`
 	Label     string    `json:"label,omitempty"`
-	Kind      string    `json:"kind"` // magpie-data | backup | workspace | extra
+	Kind      string    `json:"kind"` // magpie-data | backup | extra
 	Exists    bool      `json:"exists"`
 	SizeBytes int64     `json:"sizeBytes"`
 	Entries   int       `json:"entries"`
@@ -505,7 +509,6 @@ func (s *server) handleDirectories(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	add("backup", cfg.BackupDir, "备份目录", "backup", false)
-	add("workspace", cfg.WorkspaceDir, "工作目录", "workspace", false)
 	for _, d := range cfg.ExtraDirs {
 		add(d.ID, d.Path, d.Label, "extra", false)
 	}
@@ -569,32 +572,6 @@ func (s *server) handleDirectoryRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *server) handleWorkspaceSet(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Path string `json:"path"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求格式不正确")
-		return
-	}
-	p := expandPath(body.Path)
-	if p != "" {
-		if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
-			writeErr(w, http.StatusBadRequest, "目录不存在或不可访问："+p)
-			return
-		}
-	}
-	if _, err := s.store.Update(func(c *Config) error {
-		c.WorkspaceDir = p
-		return nil
-	}); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	logInfo("工作目录已设为：%s", p)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "workspaceDir": p})
 }
 
 // dirSize 统计目录大小与文件数。depth 限制递归深度（1 = 只看直接子项的文件）。

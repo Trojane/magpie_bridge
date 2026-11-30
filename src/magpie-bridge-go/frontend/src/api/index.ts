@@ -214,9 +214,20 @@ export interface VersionsPayload {
 export interface InstallStatus {
   running: boolean
   version: string
-  phase: 'downloading' | 'verifying' | 'done' | 'error' | ''
+  phase: 'downloading' | 'verifying' | 'done' | 'error' | 'cancelled' | ''
   received: number
   total: number
+  error?: string
+}
+
+export interface BackupStatus {
+  running: boolean
+  kind: 'backup' | 'restore' | ''
+  phase: 'scanning' | 'writing' | 'extracting' | 'done' | 'error' | 'cancelled' | ''
+  name: string
+  bytes: number
+  totalBytes: number
+  files: number
   error?: string
 }
 
@@ -238,11 +249,13 @@ export interface Settings {
   manageMagpie: boolean
   magpieUiMode: string
   backupDir: string
-  workspaceDir: string
   extraDirs: { id: string; path: string; label?: string; addedAt: string }[]
   updateCheck: boolean
   githubMirror: string
+  /** 鹊桥自己出站用的代理：下载版本、查 release、检查更新。 */
   httpProxy: string
+  /** magpie 进程出站用的代理，通过 HTTP_PROXY/HTTPS_PROXY 注入子进程。 */
+  magpieProxy: string
   consoleVersion: string
   dataDir: string
   magpieWebUrl: string
@@ -252,7 +265,7 @@ export interface DirEntry {
   id: string
   path: string
   label?: string
-  kind: 'magpie-data' | 'backup' | 'workspace' | 'extra'
+  kind: 'magpie-data' | 'backup' | 'extra'
   exists: boolean
   sizeBytes: number
   entries: number
@@ -293,12 +306,14 @@ export const api = {
   addDirectory: (path: string, label: string) =>
     request<{ id: string }>('POST', 'api/directories', { path, label }),
   removeDirectory: (id: string) => request<{ ok: boolean }>('DELETE', `api/directories/${encodeURIComponent(id)}`),
-  setWorkspace: (path: string) => request<{ ok: boolean; workspaceDir: string }>('POST', 'api/directories/workspace', { path }),
 
   backups: () => request<{ data: BackupFile[]; dir: string; error?: string }>('GET', 'api/backups'),
-  createBackup: () => request<BackupFile>('POST', 'api/backups'),
-  restoreBackup: (name: string) =>
-    request<{ ok: boolean; files: number; needRestart: boolean }>('POST', 'api/backups/restore', { name }),
+  /** 开始备份，服务端异步执行，立刻返回 202 + 备份文件名。 */
+  createBackup: () => request<{ ok: boolean; name: string }>('POST', 'api/backups'),
+  /** 开始恢复，服务端异步执行（先写恢复前快照）。 */
+  restoreBackup: (name: string) => request<{ ok: boolean; name: string }>('POST', 'api/backups/restore', { name }),
+  backupStatus: () => request<BackupStatus>('GET', 'api/backups/status'),
+  cancelBackup: () => request<{ ok: boolean }>('POST', 'api/backups/cancel'),
   deleteBackup: (name: string) => request<{ ok: boolean }>('DELETE', `api/backups/${encodeURIComponent(name)}`),
 
   updateInfo: (refresh = false) => request<UpdateInfo>('GET', `api/update${refresh ? '?refresh=1' : ''}`),
@@ -307,6 +322,7 @@ export const api = {
   installVersion: (version: string) =>
     request<{ ok: boolean; version: string }>('POST', 'api/versions/install', { version }),
   installStatus: () => request<InstallStatus>('GET', 'api/versions/install/status'),
+  cancelInstall: () => request<{ ok: boolean; version: string }>('POST', 'api/versions/install/cancel'),
   activateVersion: (version: string) =>
     request<{ ok: boolean; version: string; needRestart: boolean }>('POST', 'api/versions/activate', { version }),
   deleteVersion: (version: string) =>

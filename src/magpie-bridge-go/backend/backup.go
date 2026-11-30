@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -74,6 +75,109 @@ func listBackups(dir string) ([]BackupFile, error) {
 	return out, nil
 }
 
+// ---------- 备份任务（异步 + 进度 + 取消） ----------
+//
+// 备份/恢复都可能是几百 MB、几十万文件的活，同步阻塞会让浏览器一直转圈，
+// 用户也没法取消。这里改成和版本下载一样的模式：接口立刻返回 202，
+// 真正的工作在 goroutine 里跑，前端轮询 /api/backups/status 拿进度。
+
+type backupJob struct {
+	mu         sync.Mutex
+	running    bool
+	kind       string // backup | restore
+	phase      string // scanning | writing | extracting | done | error | cancelled
+	name       string // 备份文件名
+	bytes      int64  // 已处理字节
+	totalBytes int64  // 预计总字节（0 = 未知）
+	files      int    // 已处理文件数
+	errMsg     string
+	cancel     context.CancelFunc
+}
+
+type BackupStatus struct {
+	Running    bool   `json:"running"`
+	Kind       string `json:"kind"`
+	Phase      string `json:"phase"`
+	Name       string `json:"name"`
+	Bytes      int64  `json:"bytes"`
+	TotalBytes int64  `json:"totalBytes"`
+	Files      int    `json:"files"`
+	Error      string `json:"error,omitempty"`
+}
+
+func (s *server) backupStatus() BackupStatus {
+	j := s.backup
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return BackupStatus{
+		Running:    j.running,
+		Kind:       j.kind,
+		Phase:      j.phase,
+		Name:       j.name,
+		Bytes:      j.bytes,
+		TotalBytes: j.totalBytes,
+		Files:      j.files,
+		Error:      j.errMsg,
+	}
+}
+
+func (s *server) handleBackupStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.backupStatus())
+}
+
+// handleBackupCancel 取消正在进行的备份或恢复。
+func (s *server) handleBackupCancel(w http.ResponseWriter, r *http.Request) {
+	j := s.backup
+	j.mu.Lock()
+	if !j.running {
+		j.mu.Unlock()
+		writeErr(w, http.StatusConflict, "当前没有正在进行的备份或恢复")
+		return
+	}
+	cancel := j.cancel
+	kind := j.kind
+	// 先落状态，避免取消生效前 goroutine 把状态改成 done。
+	// running 同时落回 false：请求已经中断，不落的话前端会一直转圈、
+	// 再点一次取消还会返回 200。
+	j.phase = "cancelled"
+	j.errMsg = ""
+	j.running = false
+	j.cancel = nil
+	j.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	logInfo("已取消%s", kindLabel(kind))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func kindLabel(kind string) string {
+	if kind == "restore" {
+		return "恢复"
+	}
+	return "备份"
+}
+
+// setBackupPhase 更新阶段；被取消后不再接受 done/extracting 之类的后续阶段。
+func (s *server) setBackupPhase(phase, errMsg string) {
+	j := s.backup
+	j.mu.Lock()
+	if j.phase == "cancelled" && phase != "error" && phase != "cancelled" {
+		j.mu.Unlock()
+		return
+	}
+	j.phase = phase
+	if errMsg != "" {
+		j.errMsg = errMsg
+	}
+	if phase == "done" || phase == "error" || phase == "cancelled" {
+		j.running = false
+		j.cancel = nil
+	}
+	j.mu.Unlock()
+}
+
 func (s *server) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.Get()
 	if cfg.MagpieDataDir == "" {
@@ -88,21 +192,193 @@ func (s *server) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "无法创建备份目录："+err.Error())
 		return
 	}
-	name := "magpie-backup-" + time.Now().Format("20060102-150405") + ".tar.gz"
-	dst := filepath.Join(cfg.BackupDir, name)
 
-	logInfo("开始备份 %s → %s", cfg.MagpieDataDir, dst)
-	n, err := writeTarGz(cfg.MagpieDataDir, dst)
+	name := "magpie-backup-" + time.Now().Format("20060102-150405") + ".tar.gz"
+
+	j := s.backup
+	j.mu.Lock()
+	if j.running {
+		cur := j.kind
+		j.mu.Unlock()
+		writeErr(w, http.StatusConflict, "正在"+kindLabel(cur)+"，请等它完成或先取消")
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j.running = true
+	j.kind = "backup"
+	j.phase = "scanning"
+	j.name = name
+	j.bytes = 0
+	j.totalBytes = 0
+	j.files = 0
+	j.errMsg = ""
+	j.cancel = cancel
+	j.mu.Unlock()
+
+	logInfo("开始备份 %s → %s", cfg.MagpieDataDir, name)
+	go s.runBackup(ctx, cfg, name)
+
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "name": name})
+}
+
+func (s *server) runBackup(ctx context.Context, cfg Config, name string) {
+	dst := filepath.Join(cfg.BackupDir, name)
+	total := scanTreeSize(cfg.MagpieDataDir)
+	s.backup.mu.Lock()
+	s.backup.totalBytes = total
+	s.backup.mu.Unlock()
+
+	s.setBackupPhase("writing", "")
+	n, err := writeTarGzCtx(ctx, cfg.MagpieDataDir, dst, func(written int64, files int) {
+		s.backup.mu.Lock()
+		s.backup.bytes = written
+		s.backup.files = files
+		s.backup.mu.Unlock()
+	})
 	if err != nil {
-		logError("备份失败：%v", err)
 		os.Remove(dst)
-		writeErr(w, http.StatusInternalServerError, "备份失败："+err.Error())
+		if ctx.Err() != nil {
+			logInfo("备份已取消：%s", name)
+			return
+		}
+		logError("备份失败：%v", err)
+		s.setBackupPhase("error", "备份失败："+err.Error())
 		return
 	}
 	logInfo("备份完成：%s（%d 个文件，%s）", name, n, humanBytes(fileSize(dst)))
-	writeJSON(w, http.StatusOK, BackupFile{
-		Name: name, Path: dst, SizeBytes: fileSize(dst), CreatedAt: time.Now(),
+	s.setBackupPhase("done", "")
+}
+
+func (s *server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
+	if body.Name == "" || strings.ContainsAny(body.Name, `/\`) || strings.Contains(body.Name, "..") {
+		writeErr(w, http.StatusBadRequest, "备份文件名不合法")
+		return
+	}
+	cfg := s.store.Get()
+	archive := filepath.Join(cfg.BackupDir, body.Name)
+	if fi, err := os.Stat(archive); err != nil || fi.IsDir() {
+		writeErr(w, http.StatusNotFound, "备份文件不存在")
+		return
+	}
+	if cfg.MagpieDataDir == "" {
+		writeErr(w, http.StatusBadRequest, "未配置 magpie 数据目录")
+		return
+	}
+
+	j := s.backup
+	j.mu.Lock()
+	if j.running {
+		cur := j.kind
+		j.mu.Unlock()
+		writeErr(w, http.StatusConflict, "正在"+kindLabel(cur)+"，请等它完成或先取消")
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j.running = true
+	j.kind = "restore"
+	j.phase = "scanning"
+	j.name = body.Name
+	j.bytes = 0
+	j.totalBytes = 0
+	j.files = 0
+	j.errMsg = ""
+	j.cancel = cancel
+	j.mu.Unlock()
+
+	logInfo("开始恢复备份 %s → %s", body.Name, cfg.MagpieDataDir)
+	go s.runRestore(ctx, cfg, body.Name, archive)
+
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "name": body.Name})
+}
+
+func (s *server) runRestore(ctx context.Context, cfg Config, name, archive string) {
+	s.backup.mu.Lock()
+	s.backup.totalBytes = fileSize(archive)
+	s.backup.mu.Unlock()
+
+	// 恢复前先给当前数据做一份「恢复前快照」，避免误操作不可逆。
+	// 快照本身也是一次完整备份，进度照样要报，否则用户会以为卡住了。
+	if err := os.MkdirAll(cfg.BackupDir, 0o755); err == nil {
+		pre := filepath.Join(cfg.BackupDir, "before-restore-"+time.Now().Format("20060102-150405")+".tar.gz")
+		s.setBackupPhase("writing", "")
+		if _, err := writeTarGzCtx(ctx, cfg.MagpieDataDir, pre, func(written int64, files int) {
+			s.backup.mu.Lock()
+			s.backup.bytes = written
+			s.backup.files = files
+			s.backup.mu.Unlock()
+		}); err != nil {
+			os.Remove(pre)
+			if ctx.Err() != nil {
+				logInfo("恢复已取消（快照阶段）：%s", name)
+				return
+			}
+			logWarn("恢复前快照失败（继续恢复）：%v", err)
+		} else {
+			logInfo("已保存恢复前快照：%s", filepath.Base(pre))
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	s.backup.mu.Lock()
+	s.backup.bytes = 0
+	s.backup.totalBytes = fileSize(archive)
+	s.backup.files = 0
+	s.backup.mu.Unlock()
+	s.setBackupPhase("extracting", "")
+	n, err := extractTarGzCtx(ctx, archive, cfg.MagpieDataDir, func(written int64, files int) {
+		s.backup.mu.Lock()
+		s.backup.bytes = written
+		s.backup.files = files
+		s.backup.mu.Unlock()
 	})
+	if err != nil {
+		if ctx.Err() != nil {
+			logInfo("恢复已取消：%s", name)
+			return
+		}
+		logError("恢复失败：%v", err)
+		s.setBackupPhase("error", "恢复失败："+err.Error())
+		return
+	}
+	logInfo("恢复完成：%d 个文件。请重启 magpie 使数据生效。", n)
+	s.setBackupPhase("done", "")
+}
+
+// scanTreeSize 预估要打包的总字节数，只为了给进度条一个分母。
+// 单个文件读不到就跳过，不影响后续真正打包。
+func scanTreeSize(srcDir string) int64 {
+	var total int64
+	_ = filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
+		if info.IsDir() {
+			base := info.Name()
+			if base == "node_modules" || base == "mcp-npm" || base == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+// skipBackupDir 是打包时跳过的可重建目录。
+func skipBackupDir(name string) bool {
+	return name == "node_modules" || name == "mcp-npm" || name == ".git"
 }
 
 func fileSize(p string) int64 {
@@ -112,9 +388,10 @@ func fileSize(p string) int64 {
 	return 0
 }
 
-// writeTarGz 递归打包 srcDir 到 dst，返回写入的文件数。
+// writeTarGzCtx 递归打包 srcDir 到 dst，返回写入的文件数。
 // 跳过备份目录自身（避免把备份装进备份）与 plugins/node_modules 这类可重建的大目录。
-func writeTarGz(srcDir, dst string) (int, error) {
+// ctx 取消时立即返回 ctx.Err()，调用方负责删掉半成品文件。
+func writeTarGzCtx(ctx context.Context, srcDir, dst string, progress func(written int64, files int)) (int, error) {
 	out, err := os.Create(dst)
 	if err != nil {
 		return 0, err
@@ -128,10 +405,14 @@ func writeTarGz(srcDir, dst string) (int, error) {
 	srcAbs, _ := filepath.Abs(srcDir)
 	dstAbs, _ := filepath.Abs(dst)
 	count := 0
+	var written int64
 
 	err = filepath.Walk(srcAbs, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return nil // 单个文件读不到就跳过，不中断整个备份
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		abs, _ := filepath.Abs(path)
 		if abs == dstAbs {
@@ -139,8 +420,7 @@ func writeTarGz(srcDir, dst string) (int, error) {
 		}
 		// 不备份可重建的依赖目录
 		if info.IsDir() {
-			base := info.Name()
-			if base == "node_modules" || base == "mcp-npm" || base == ".git" {
+			if skipBackupDir(info.Name()) {
 				return filepath.SkipDir
 			}
 		}
@@ -166,12 +446,16 @@ func writeTarGz(srcDir, dst string) (int, error) {
 			if err != nil {
 				return nil
 			}
-			_, err = io.Copy(tw, f)
+			n, err := io.Copy(tw, f)
 			f.Close()
 			if err != nil {
 				return err
 			}
+			written += n
 			count++
+			if progress != nil {
+				progress(written, count)
+			}
 		}
 		return nil
 	})
@@ -202,48 +486,8 @@ func (s *server) handleBackupDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Name string `json:"name"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求格式不正确")
-		return
-	}
-	if body.Name == "" || strings.ContainsAny(body.Name, `/\`) || strings.Contains(body.Name, "..") {
-		writeErr(w, http.StatusBadRequest, "备份文件名不合法")
-		return
-	}
-	cfg := s.store.Get()
-	archive := filepath.Join(cfg.BackupDir, body.Name)
-	if fi, err := os.Stat(archive); err != nil || fi.IsDir() {
-		writeErr(w, http.StatusNotFound, "备份文件不存在")
-		return
-	}
-	if cfg.MagpieDataDir == "" {
-		writeErr(w, http.StatusBadRequest, "未配置 magpie 数据目录")
-		return
-	}
-	logInfo("开始恢复备份 %s → %s", body.Name, cfg.MagpieDataDir)
-	// 恢复前先给当前数据做一份「恢复前快照」，避免误操作不可逆。
-	if err := os.MkdirAll(cfg.BackupDir, 0o755); err == nil {
-		pre := filepath.Join(cfg.BackupDir, "before-restore-"+time.Now().Format("20060102-150405")+".tar.gz")
-		if _, err := writeTarGz(cfg.MagpieDataDir, pre); err == nil {
-			logInfo("已保存恢复前快照：%s", filepath.Base(pre))
-		}
-	}
-	n, err := extractTarGz(archive, cfg.MagpieDataDir)
-	if err != nil {
-		logError("恢复失败：%v", err)
-		writeErr(w, http.StatusInternalServerError, "恢复失败："+err.Error())
-		return
-	}
-	logInfo("恢复完成：%d 个文件。请重启 magpie 使数据生效。", n)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "files": n, "needRestart": true})
-}
-
-// extractTarGz 解包到 dstDir，拒绝路径穿越（../）。
-func extractTarGz(archive, dstDir string) (int, error) {
+// extractTarGzCtx 解包到 dstDir，拒绝路径穿越（../），ctx 取消时立即返回。
+func extractTarGzCtx(ctx context.Context, archive, dstDir string, progress func(written int64, files int)) (int, error) {
 	f, err := os.Open(archive)
 	if err != nil {
 		return 0, err
@@ -260,7 +504,11 @@ func extractTarGz(archive, dstDir string) (int, error) {
 		return 0, err
 	}
 	count := 0
+	var written int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return count, err
+		}
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
@@ -283,12 +531,16 @@ func extractTarGz(archive, dstDir string) (int, error) {
 			if err != nil {
 				return count, err
 			}
-			if _, err := io.Copy(out, tr); err != nil {
-				out.Close()
+			n, err := io.Copy(out, tr)
+			out.Close()
+			if err != nil {
 				return count, err
 			}
-			out.Close()
+			written += n
 			count++
+			if progress != nil {
+				progress(written, count)
+			}
 		}
 	}
 	return count, nil

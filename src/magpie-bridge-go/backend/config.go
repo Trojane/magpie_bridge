@@ -74,14 +74,24 @@ type Config struct {
 	MagpieUIMode string `json:"magpieUiMode"`
 
 	// 目录
-	BackupDir    string     `json:"backupDir"`
-	ExtraDirs    []ExtraDir `json:"extraDirs"`
-	WorkspaceDir string     `json:"workspaceDir"`
+	BackupDir string     `json:"backupDir"`
+	ExtraDirs []ExtraDir `json:"extraDirs"`
 
 	// 更新与网络
 	UpdateCheck  bool   `json:"updateCheck"`
 	GithubMirror string `json:"githubMirror"` // 空 = 直连；否则形如 https://ghfast.top/
-	HttpProxy    string `json:"httpProxy"`    // 空 = 直连；http:// 或 socks5://
+
+	// HttpProxy 是「鹊桥自己」出站用的代理：下载 magpie 版本、查 GitHub release、
+	// 检查更新都走它。空 = 直连（沿用系统环境变量里的代理）。
+	HttpProxy string `json:"httpProxy"`
+
+	// MagpieProxy 是「magpie 进程」出站用的代理，与 HttpProxy 互不影响。
+	// magpie 自己认 HTTP_PROXY / HTTPS_PROXY（Go 的 ProxyFromEnvironment），
+	// 所以控制台拉起它时把这两个变量注入进子进程环境即可。
+	//
+	// 拆成两个而不是共用一个：NAS 上常见「只有 magpie 需要走代理去连上游 API，
+	// 鹊桥自己下版本走直连更快」，反之亦然。共用会逼用户二选一。
+	MagpieProxy string `json:"magpieProxy"`
 }
 
 // ConfigStore 提供带锁的配置读写。
@@ -287,6 +297,7 @@ func (c *Config) applyDefaults() {
 	}
 	c.GithubMirror = normalizeMirror(c.GithubMirror)
 	c.HttpProxy = strings.TrimSpace(c.HttpProxy)
+	c.MagpieProxy = strings.TrimSpace(c.MagpieProxy)
 }
 
 // normalizeMirror 把用户填的加速源统一成「前缀 + 原始 URL」的形式。
@@ -303,6 +314,19 @@ func normalizeMirror(s string) string {
 		s += "/"
 	}
 	return s
+}
+
+// normalizeProxy 校验并规范化代理地址：空表示直连，非空必须带协议头。
+// 只接受 http/https/socks5 —— Go 的 http.Transport 只支持这三种。
+func normalizeProxy(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") && !strings.HasPrefix(s, "socks5://") {
+		return "", errors.New("代理地址必须以 http://、https:// 或 socks5:// 开头")
+	}
+	return s, nil
 }
 
 func randomHex(n int) string {

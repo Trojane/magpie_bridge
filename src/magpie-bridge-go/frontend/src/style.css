@@ -316,13 +316,14 @@ html, body {
       display: contents;
     }
 
-    /* 单列阅读顺序：服务 → 版本 → 用量 → 额度 → 访问记录。
-       桌面端服务 + 版本在左列、用量 + 额度 + 访问在右列，桌面顺序不受影响。 */
-    .ov-order-service { order: 1; }
-    .ov-order-version { order: 2; }
-    .ov-order-usage   { order: 3; }
-    .ov-order-quota   { order: 4; }
-    .ov-order-access  { order: 5; }
+    /* 单列阅读顺序：服务 → 连接信息 → 版本 → 用量 → 额度 → 访问记录。
+       桌面端「服务 + 连接信息」在左列、「版本 + 用量 + 额度 + 访问」在右列。 */
+    .ov-order-service    { order: 1; }
+    .ov-order-connection { order: 2; }
+    .ov-order-version    { order: 3; }
+    .ov-order-usage      { order: 4; }
+    .ov-order-quota      { order: 5; }
+    .ov-order-access     { order: 6; }
   }
 
   /* 入场动画容器：配合上面的 @keyframes，统一时长与缓动 */

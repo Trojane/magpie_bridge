@@ -1,7 +1,7 @@
 // src/composables/useTheme.ts
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 
-type ThemeMode = 'light' | 'dark' | 'system'
+export type ThemeMode = 'light' | 'dark' | 'system'
 
 // 主题色的两套值：与 index.html 首屏内联脚本、style.css 的页面底色保持一致。
 // 深色是 App.vue 根节点的 #0B0B0F，浅色是 body 的 #FAFAFA。

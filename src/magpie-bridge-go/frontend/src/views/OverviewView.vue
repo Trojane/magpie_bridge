@@ -18,6 +18,7 @@ import {
 import PageHeader from '@/components/PageHeader.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ServiceCard from '@/components/overview/ServiceCard.vue'
+import ConnectionCard from '@/components/overview/ConnectionCard.vue'
 import VersionCard from '@/components/overview/VersionCard.vue'
 import AccessCard from '@/components/overview/AccessCard.vue'
 import UsageCard from '@/components/overview/UsageCard.vue'
@@ -177,10 +178,17 @@ onBeforeUnmount(() => {
     </PageHeader>
 
     <!-- 两列各自独立堆叠：左列变高不会把右列卡片拉出空白。
-         服务 + 版本在左，用量 + 额度 + 访问在右，两列高度更接近，额度下方不再大片空白。 -->
+         左列「服务 + 连接信息」，右列「版本 + 用量 + 额度 + 访问」，与 opencode 控制台一致。 -->
     <div class="g-card-cols g-fade-in mt-3">
       <div class="g-card-col">
         <ServiceCard class="ov-order-service" :status="status" :busy="busy" @start="startMagpie" @stop="askStop" @restart="askRestart" />
+        <ConnectionCard
+          class="ov-order-connection"
+          :web-url="settings?.magpieWebUrl || ''"
+          :gateway-port="status?.port || settings?.magpiePort || 0"
+          :running="!!status?.running" />
+      </div>
+      <div class="g-card-col">
         <VersionCard
           class="ov-order-version"
           :status="status"
@@ -188,8 +196,6 @@ onBeforeUnmount(() => {
           :checking="checking"
           @refresh="refreshUpdate"
           @changed="refreshStatus" />
-      </div>
-      <div class="g-card-col">
         <UsageCard class="ov-order-usage" :usage="usage" />
         <QuotaCard class="ov-order-quota" :quotas="quotas" />
         <AccessCard class="ov-order-access" :records="access" :loading="loading" />
@@ -205,10 +211,5 @@ onBeforeUnmount(() => {
       :confirm-loading="busy"
       @confirm="runLifecycle"
       @cancel="confirmVisible = false" />
-
-    <!-- 外部启动的 magpie 无法由控制台停止，直接提示，别让用户点了个必然失败的重启 -->
-    <p v-if="status && status.running && !status.managed" class="text-[11px] text-ink-faint mt-3">
-      {{ t('overview_external_stop_hint') }}
-    </p>
   </div>
 </template>

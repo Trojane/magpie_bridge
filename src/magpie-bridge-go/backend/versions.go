@@ -287,10 +287,11 @@ type installJob struct {
 	mu       sync.Mutex
 	running  bool
 	version  string
-	phase    string // downloading | verifying | done | error
+	phase    string // downloading | verifying | done | error | cancelled
 	received int64
 	total    int64
 	errMsg   string
+	cancel   context.CancelFunc
 }
 
 type InstallStatus struct {
@@ -342,29 +343,69 @@ func (s *server) handleVersionInstall(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "正在下载 "+cur+"，请等它完成")
 		return
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	j.running = true
 	j.version = ver
 	j.phase = "downloading"
 	j.received = 0
 	j.total = 0
 	j.errMsg = ""
+	j.cancel = cancel
 	j.mu.Unlock()
 
 	logInfo("开始下载 magpie %s（%s）", ver, assetName())
-	go s.runInstall(ver)
+	go s.runInstall(ctx, ver)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "version": ver})
+}
+
+// handleVersionInstallCancel 中止正在进行的下载。
+//
+// 下载是 goroutine 里跑的，这里只负责取消 context：HTTP 请求随即中断、
+// .part 文件由 runInstall 自己删掉，状态变成 cancelled。没在下载时返回 409，
+// 免得前端误以为点了一下就成功了。
+func (s *server) handleVersionInstallCancel(w http.ResponseWriter, r *http.Request) {
+	j := s.install
+	j.mu.Lock()
+	if !j.running {
+		j.mu.Unlock()
+		writeErr(w, http.StatusConflict, "当前没有正在进行的下载")
+		return
+	}
+	ver := j.version
+	cancel := j.cancel
+	// 先标记，避免 runInstall 在取消生效前把状态改成 done。
+	// running 也要立刻落回 false：请求已经中断，这里不落，前端会一直看到
+	// 「正在下载」，再点一次取消还会返回 200。
+	j.phase = "cancelled"
+	j.errMsg = ""
+	j.running = false
+	j.cancel = nil
+	j.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	logInfo("已取消下载 magpie %s", ver)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": ver})
 }
 
 func (s *server) setInstallPhase(phase string, errMsg string) {
 	j := s.install
 	j.mu.Lock()
+	// 已经被取消的下载不再接受后续阶段（下载中断后 runInstall 还会走到
+	// verifying/done 分支），否则前端会看到「取消了但又装好了」。
+	if j.phase == "cancelled" && phase != "error" && phase != "cancelled" {
+		j.mu.Unlock()
+		return
+	}
 	j.phase = phase
 	if errMsg != "" {
 		j.errMsg = errMsg
 	}
-	if phase == "done" || phase == "error" {
+	if phase == "done" || phase == "error" || phase == "cancelled" {
 		j.running = false
+		j.cancel = nil
 	}
 	j.mu.Unlock()
 }
@@ -384,7 +425,7 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func (s *server) runInstall(ver string) {
+func (s *server) runInstall(ctx context.Context, ver string) {
 	cfg := s.store.Get()
 	asset := assetName()
 	rawURL := fmt.Sprintf("%s/v%s/%s", githubDownload, ver, asset)
@@ -396,6 +437,13 @@ func (s *server) runInstall(ver string) {
 	}
 	dst := filepath.Join(dir, binaryFileName())
 	part := dst + ".part"
+	// 无论怎么退出（成功/失败/取消）都清掉半成品：留着它只会占空间，
+	// 下次下载也会被 os.Create 截断，没有任何用处。
+	defer func() {
+		if _, err := os.Stat(part); err == nil {
+			os.Remove(part)
+		}
+	}()
 
 	// 下载（不设总超时，94MB 在慢速网络上可能要好几分钟）。
 	// 加速源放在前面，但它经常挂（TLS 超时、502），所以失败后要回落到直连，
@@ -410,7 +458,10 @@ func (s *server) runInstall(ver string) {
 	var resp *http.Response
 	var errs []string
 	for _, u := range urls {
-		req, err := http.NewRequest(http.MethodGet, u, nil)
+		if ctx.Err() != nil {
+			return // 已取消：状态由 handleVersionInstallCancel 置好
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			errs = append(errs, "地址不合法："+err.Error())
 			continue
@@ -418,6 +469,9 @@ func (s *server) runInstall(ver string) {
 		req.Header.Set("User-Agent", "magpie-bridge/"+consoleVersion)
 		r, err := client.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			errs = append(errs, shortURLHost(u)+"："+err.Error())
 			logWarn("从 %s 下载失败，换下一个地址：%v", u, err)
 			continue
@@ -433,6 +487,9 @@ func (s *server) runInstall(ver string) {
 		break
 	}
 	if resp == nil {
+		if ctx.Err() != nil {
+			return
+		}
 		if len(errs) == 0 {
 			errs = append(errs, "没有可用的下载地址")
 		}
@@ -458,12 +515,14 @@ func (s *server) runInstall(ver string) {
 	_, copyErr := io.Copy(f, pr)
 	closeErr := f.Close()
 	if copyErr != nil {
-		os.Remove(part)
+		if ctx.Err() != nil {
+			logInfo("magpie %s 下载已取消", ver)
+			return
+		}
 		s.failInstall("下载中断：" + copyErr.Error())
 		return
 	}
 	if closeErr != nil {
-		os.Remove(part)
 		s.failInstall("写入失败：" + closeErr.Error())
 		return
 	}
@@ -471,16 +530,20 @@ func (s *server) runInstall(ver string) {
 
 	// 校验：能拿到 SHA256SUMS 就必须匹配；拿不到（镜像不代理该文件）只记警告。
 	s.setInstallPhase("verifying", "")
-	if want, ok, err := s.fetchChecksum(cfg, ver, asset); err != nil {
+	if want, ok, err := s.fetchChecksum(ctx, cfg, ver, asset); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		logWarn("无法获取 SHA256SUMS，跳过校验：%v", err)
 	} else if ok && !strings.EqualFold(got, want) {
-		os.Remove(part)
 		s.failInstall("SHA-256 校验失败：期望 " + want + "，实际 " + got)
 		return
 	}
 
+	if ctx.Err() != nil {
+		return
+	}
 	if err := os.Rename(part, dst); err != nil {
-		os.Remove(part)
 		s.failInstall("保存失败：" + err.Error())
 		return
 	}
@@ -504,7 +567,7 @@ func (s *server) failInstall(msg string) {
 
 // fetchChecksum 读 release 里的 SHA256SUMS，返回目标资产的期望哈希。
 // ok=false 表示文件里没有这条记录。
-func (s *server) fetchChecksum(cfg Config, ver, asset string) (string, bool, error) {
+func (s *server) fetchChecksum(ctx context.Context, cfg Config, ver, asset string) (string, bool, error) {
 	raw := fmt.Sprintf("%s/v%s/SHA256SUMS", githubDownload, ver)
 	urls := []string{raw}
 	if cfg.GithubMirror != "" {
@@ -513,7 +576,12 @@ func (s *server) fetchChecksum(cfg Config, ver, asset string) (string, bool, err
 	client := httpClientFor(cfg, 20*time.Second)
 	var lastErr error
 	for _, u := range urls {
-		resp, err := client.Get(u)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			lastErr = err
 			continue

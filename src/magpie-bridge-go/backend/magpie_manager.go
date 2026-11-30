@@ -159,7 +159,7 @@ func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
 // Windows 上 magpie 也认它（实测 <XDG>/magpie 下会出现 settings.json、
 // gateway.json 等）。见 Config.magpieXDGDir。
 func magpieEnv(cfg Config) []string {
-	env := make([]string, 0, 3)
+	env := make([]string, 0, 6)
 	if xdg := cfg.magpieXDGDir(); xdg != "" {
 		env = append(env, "XDG_CONFIG_HOME="+xdg)
 	}
@@ -167,6 +167,12 @@ func magpieEnv(cfg Config) []string {
 	env = append(env, "MAGPIE_ADDR="+cfg.magpieAddr())
 	if cfg.MagpieKey != "" {
 		env = append(env, "MAGPIE_WEB_KEY="+cfg.MagpieKey)
+	}
+	// magpie 是 Go 程序，走 http.ProxyFromEnvironment：给它设代理就靠这两个变量。
+	// 它没有 MAGPIE_PROXY 之类的专用变量（实测二进制里不存在）。
+	// 只设 MagpieProxy 时才注入；空表示跟随系统环境变量，不覆盖。
+	if p := strings.TrimSpace(cfg.MagpieProxy); p != "" {
+		env = append(env, "HTTP_PROXY="+p, "HTTPS_PROXY="+p)
 	}
 	return env
 }

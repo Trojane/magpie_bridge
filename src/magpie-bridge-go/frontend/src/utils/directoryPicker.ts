@@ -212,6 +212,32 @@ export function consumeFnosAuthReturn(): string | null {
 }
 
 /**
+ * 用飞牛自带的文件管理器打开某个目录。
+ * 顶层浏览器没有文件管理器宿主，直接提示；桥接未就绪时也给明确原因，
+ * 而不是让按钮点了没反应。
+ */
+export async function openFileManager(path: string): Promise<void> {
+  const toast = useToastStore()
+  const { t } = useI18n()
+  if (!path) return
+
+  const sdk = await trimAppReady()
+  if (!sdk) {
+    toast.show(t('directory_host_bridge_lost'), 'error')
+    return
+  }
+  if (sdk.isStandaloneWeb) {
+    toast.show(t('directory_open_requires_app'), 'info', 5000)
+    return
+  }
+  try {
+    await withTimeout(sdk.openFileManager(path), 15_000, t('directory_open_timeout'))
+  } catch (err) {
+    toast.show(t('directory_open_failed', { msg: errText(err, t('common_op_failed')) }), 'error')
+  }
+}
+
+/**
  * 订阅 callback.html 回传的结果（独立 Web 的弹窗通路）。
  * 返回取消订阅函数。
  */

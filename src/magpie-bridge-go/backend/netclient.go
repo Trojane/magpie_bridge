@@ -6,9 +6,12 @@ import (
 	"time"
 )
 
-// httpClientFor 按配置构建出站客户端：
+// httpClientFor 按配置构建出站客户端（只影响鹊桥自己发出的请求）：
 //   - HttpProxy 非空时走指定代理（支持 http/https/socks5）；
 //   - 否则沿用系统环境变量里的代理（HTTP_PROXY / HTTPS_PROXY）。
+//
+// magpie 进程的代理是另一个配置项 MagpieProxy，通过环境变量注入子进程，
+// 见 magpie_manager.go 的 magpieEnv —— 两者互不影响。
 //
 // timeout 为 0 表示不限总时长（下载大文件时用），只靠 TCP 超时兜底。
 func httpClientFor(cfg Config, timeout time.Duration) *http.Client {
