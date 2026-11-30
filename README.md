@@ -16,7 +16,7 @@
 ### 概览
 
 - **magpie 服务**：运行状态、PID、版本、模型数量、运行时间、主机名；CPU / 内存（Linux 下从 `/proc` 读，其它平台隐藏）。控制台启动的 magpie 可以直接停止 / 重启；不是控制台启动的，只提示「请用系统方式停止」——绝不越权去 kill 别人的进程。
-- **版本**：显示正在运行的 magpie 版本与 GitHub 最新 release；「版本管理」里可以直接下载、切换、删除 magpie 版本（下载校验 SHA256，切换后自动重启由控制台启动的 magpie）。
+- **版本**：显示正在运行的 magpie 版本与 GitHub 最新 release；「版本管理」里可以直接下载、切换、删除 magpie 版本（下载校验 SHA256，切换后自动重启由控制台启动的 magpie）。Linux 上取的是 `magpie-cli-*`（自带网页界面、不依赖 WebKitGTK），下载与切换前都会先试跑一次，起不来的版本不会装上。
 - **额度**：各 provider 的订阅窗口、剩余百分比、重置时间、按当前消耗速度的预计用完时间。
 - **用量统计**：近 7 天 / 30 天的请求数、错误数、积分、花费、token 进出、缓存命中、平均首字延迟；展开可看最近 12 条请求明细。
 - **访问 magpie 记录**：从 magpie 的 `usage.jsonl` 聚合出谁（IP + 客户端）在什么时候调用过网关、调用次数与最近模型，最多保留 10 条，默认折叠只显示最近 2 条。控制台自己的访问不记录——它由飞牛统一网关鉴权。
@@ -76,6 +76,7 @@
 - **SSE 而不是轮询。** 后端推、前端收，省电且移动端更稳；响应头带 `X-Accel-Buffering: no`，否则飞牛网关 / nginx 会把事件攒成一批再发，表现为「要等 30 秒才出结果」。
 - **同时监听 TCP 与 unix socket。** 飞牛网关（`trim_http_cgi`）不连端口，而是连应用目录下的 `magpieconsole.sock`（由 `app/ui/config` 的 `gatewaySocket` 指定）。少一个监听，桌面点开就是 Bad Gateway，所以这两个名字必须一致，`tools/build_fpk.py` 里有对应的自检。
 - **前端零 UI 框架。** 只有 Vue + Tailwind，图标是内联 SVG（`src/utils/icons.ts`），没有图标库、没有组件库、没有 Web 字体，首屏 gzip 后约 60KB。
+- **不代理 magpie 自己的网页界面。** magpie 自带一个功能完整的网页版（`magpie web --addr 0.0.0.0:3425`，用 `MAGPIE_WEB_KEY` 或启动横幅里的 `?k=` 链接登录），管 providers、routing、plugins、sessions。鹊桥塔只负责「看状态、管版本、管目录备份、看日志」，两个界面各管一段，避免功能重复与版本耦合。
 
 ### 目录结构
 
@@ -92,6 +93,7 @@ magpie-console/
 │   │   │   ├── logging.go           日志 ring buffer 与 magpie 日志 tail
 │   │   │   ├── magpie_access.go     访问 magpie 记录（读 usage.jsonl）与 SSE 封装
 │   │   │   ├── versions.go           magpie 版本下载 / 校验 / 切换
+│   │   │   ├── probe.go              二进制试跑与进程输出尾部缓冲
 │   │   │   ├── netclient.go          HTTP 客户端（代理 / 加速源）
 │   │   │   ├── backup.go            备份、恢复、更新检查
 │   │   │   ├── http_helpers.go      JSON / IP / 错误输出

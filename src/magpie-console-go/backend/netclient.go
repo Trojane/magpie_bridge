@@ -14,12 +14,24 @@ import (
 func httpClientFor(cfg Config, timeout time.Duration) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = http.ProxyFromEnvironment
+	// 不限总时长时也要有阶段超时：坏掉的加速源常常是「连上了但永不回包」，
+	// 没有这两条就会一直挂着，用户只能看到进度条不动。
+	tr.TLSHandshakeTimeout = 15 * time.Second
+	tr.ResponseHeaderTimeout = 30 * time.Second
 	if p := cfg.HttpProxy; p != "" {
 		if u, err := url.Parse(p); err == nil && u.Host != "" {
 			tr.Proxy = http.ProxyURL(u)
 		}
 	}
 	return &http.Client{Transport: tr, Timeout: timeout}
+}
+
+// shortURLHost 只留 URL 的域名，用于把多地址的失败原因拼成一句人话。
+func shortURLHost(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return raw
 }
 
 // mirrorURL 把 GitHub 原始地址套上加速源前缀。

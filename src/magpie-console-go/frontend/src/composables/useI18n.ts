@@ -202,6 +202,8 @@ const zh = {
   version_unknown: '未知',
   version_update_to: '更新到 {version}',
   version_unmanaged_hint: 'magpie 不是由控制台启动的，切换版本后请手动重启。',
+  version_active_broken:
+    '当前选中的 magpie 版本在这台机器上无法运行（可能是旧版本装成了桌面版，缺 WebKitGTK 库）。请下载并切换到一个新版本。',
   version_size: '大小 {size}',
   version_refresh: '刷新列表',
 
@@ -464,6 +466,8 @@ const en: Record<string, string> = {
   version_unknown: 'Unknown',
   version_update_to: 'Update to {version}',
   version_unmanaged_hint: 'magpie was not started by the console. Restart it manually after switching.',
+  version_active_broken:
+    'The selected magpie build cannot run on this machine (an older release installed the desktop build, which needs WebKitGTK). Download and switch to a newer version.',
   version_size: 'Size {size}',
   version_refresh: 'Refresh list',
 

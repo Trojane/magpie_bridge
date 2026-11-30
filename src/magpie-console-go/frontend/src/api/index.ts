@@ -207,6 +207,7 @@ export interface VersionsPayload {
   running: boolean
   managed: boolean
   platform: string
+  activeBroken: boolean
   error?: string
 }
 

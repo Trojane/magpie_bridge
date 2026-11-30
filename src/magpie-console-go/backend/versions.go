@@ -59,12 +59,23 @@ type VersionsPayload struct {
 	Running        bool            `json:"running"`
 	Managed        bool            `json:"managed"`
 	Platform       string          `json:"platform"`
-	Error          string          `json:"error,omitempty"`
+	// ActiveBroken 表示当前选中的那个版本在本机跑不起来（0.1.2 之前在
+	// Linux 上装的是桌面版，缺 WebKitGTK 库）。只有在 magpie 没运行时才探测，
+	// 否则没必要为一个正在正常工作的进程多跑一次。
+	ActiveBroken bool   `json:"activeBroken"`
+	Error        string `json:"error,omitempty"`
 }
 
 // assetName 按当前平台挑官方资产名。参考 release 的命名：
-// magpie-linux-amd64 / magpie-linux-arm64 / magpie-darwin-amd64 /
-// magpie-darwin-arm64 / magpie-windows-amd64.exe / magpie-windows-arm64.exe
+// magpie-cli-linux-amd64 / magpie-cli-linux-arm64 /
+// magpie-darwin-amd64 / magpie-darwin-arm64 /
+// magpie-windows-amd64.exe / magpie-windows-arm64.exe
+//
+// Linux 上必须用 magpie-cli-* 而不是 magpie-linux-*：后者是桌面版，链接了
+// WebKitGTK/GTK3（release 说明写着 needs GTK 3 and WebKitGTK 4.1），
+// 在服务器/容器里没有这些库，一启动就 `error while loading shared libraries:
+// libwebkit2gtk-4.1.so.0`。控制台只需要它跑 `magpie web`，CLI 版内置了同一套
+// 网页界面，体积还小 10MB。
 func assetName() string {
 	arch := runtime.GOARCH
 	switch runtime.GOOS {
@@ -73,7 +84,7 @@ func assetName() string {
 	case "darwin":
 		return "magpie-darwin-" + arch
 	default:
-		return "magpie-linux-" + arch
+		return "magpie-cli-linux-" + arch
 	}
 }
 
@@ -254,6 +265,19 @@ func (s *server) handleVersions(w http.ResponseWriter, r *http.Request) {
 	if len(remote) > 0 {
 		payload.Latest = remote[0].Version
 	}
+	// magpie 没在跑时顺手试跑一下当前选中的二进制：如果是「装了但起不来」
+	// （典型是 0.1.2 之前 Linux 上错装的桌面版），前端就能直接提示原因，
+	// 而不是让用户对着一句「未运行」猜。
+	if !st.Running {
+		cfg := s.store.Get()
+		if bin := cfg.MagpieBin; bin != "" {
+			if fi, err := os.Stat(bin); err == nil && !fi.IsDir() {
+				if _, err := probeBinaryEnv(bin, magpieEnv(cfg)); err != nil {
+					payload.ActiveBroken = true
+				}
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, payload)
 }
 
@@ -364,7 +388,6 @@ func (s *server) runInstall(ver string) {
 	cfg := s.store.Get()
 	asset := assetName()
 	rawURL := fmt.Sprintf("%s/v%s/%s", githubDownload, ver, asset)
-	downloadURL := mirrorURL(cfg.GithubMirror, rawURL)
 
 	dir := filepath.Join(s.versionsDir(), ver)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -374,24 +397,49 @@ func (s *server) runInstall(ver string) {
 	dst := filepath.Join(dir, binaryFileName())
 	part := dst + ".part"
 
-	// 下载（不设总超时，94MB 在慢速网络上可能要好几分钟）
-	req, err := http.NewRequest(http.MethodGet, downloadURL, nil)
-	if err != nil {
-		s.failInstall("下载地址不合法：" + err.Error())
-		return
+	// 下载（不设总超时，94MB 在慢速网络上可能要好几分钟）。
+	// 加速源放在前面，但它经常挂（TLS 超时、502），所以失败后要回落到直连，
+	// 否则用户明明能直连下载却因为设了一个坏镜像而完全装不了版本。
+	urls := []string{}
+	if cfg.GithubMirror != "" {
+		urls = append(urls, mirrorURL(cfg.GithubMirror, rawURL))
 	}
-	req.Header.Set("User-Agent", "magpie-console/"+consoleVersion)
+	urls = append(urls, rawURL)
+
 	client := httpClientFor(cfg, 0)
-	resp, err := client.Do(req)
-	if err != nil {
-		s.failInstall("下载失败：" + err.Error())
+	var resp *http.Response
+	var errs []string
+	for _, u := range urls {
+		req, err := http.NewRequest(http.MethodGet, u, nil)
+		if err != nil {
+			errs = append(errs, "地址不合法："+err.Error())
+			continue
+		}
+		req.Header.Set("User-Agent", "magpie-console/"+consoleVersion)
+		r, err := client.Do(req)
+		if err != nil {
+			errs = append(errs, shortURLHost(u)+"："+err.Error())
+			logWarn("从 %s 下载失败，换下一个地址：%v", u, err)
+			continue
+		}
+		if r.StatusCode != http.StatusOK {
+			errs = append(errs, fmt.Sprintf("%s：HTTP %d", shortURLHost(u), r.StatusCode))
+			r.Body.Close()
+			logWarn("从 %s 下载失败：HTTP %d", u, r.StatusCode)
+			continue
+		}
+		resp = r
+		logInfo("从 %s 下载 magpie %s", u, ver)
+		break
+	}
+	if resp == nil {
+		if len(errs) == 0 {
+			errs = append(errs, "没有可用的下载地址")
+		}
+		s.failInstall("下载失败（" + strings.Join(errs, "；") + "）")
 		return
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		s.failInstall(fmt.Sprintf("下载失败：HTTP %d（%s）", resp.StatusCode, downloadURL))
-		return
-	}
 	s.install.mu.Lock()
 	s.install.total = resp.ContentLength
 	s.install.mu.Unlock()
@@ -437,6 +485,13 @@ func (s *server) runInstall(ver string) {
 		return
 	}
 	_ = os.Chmod(dst, 0o755)
+	// 下完就试跑一次：缺动态库 / 架构不符这类问题要在这里暴露，
+	// 而不是等用户切过去、点了启动才发现起不来。
+	if out, err := probeBinaryEnv(dst, magpieEnv(cfg)); err != nil {
+		os.Remove(dst)
+		s.failInstall("下载的 magpie 无法在当前系统运行：" + out)
+		return
+	}
 	logInfo("magpie %s 下载完成（%s，SHA-256 %s）", ver, humanBytes(fileSize(dst)), got)
 	s.setInstallPhase("done", "")
 	remoteCache = nil // 让下次列表刷新 installed 标记
@@ -510,6 +565,12 @@ func (s *server) handleVersionActivate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	oldBin := s.store.Get().MagpieBin
+	// 切换前先确认这个二进制在本机能跑：不能跑就别切，否则用户会以为切换成功，
+	// 实际 magpie 再也起不来（0.1.1 之前 Linux 上装的桌面版就是这样）。
+	if out, err := probeBinaryEnv(p, magpieEnv(s.store.Get())); err != nil {
+		writeErr(w, http.StatusBadRequest, "这个版本无法在当前系统运行："+out)
+		return
+	}
 	if _, err := s.store.Update(func(c *Config) error {
 		c.MagpieBin = p
 		return nil

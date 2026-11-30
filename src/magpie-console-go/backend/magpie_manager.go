@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,6 +145,20 @@ func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
 	return st
 }
 
+// magpieEnv 是控制台拉起 magpie 时额外注入的环境变量：
+// MAGPIE_CONFIG 指到控制台看到的数据目录，MAGPIE_WEB_KEY 让 magpie 网页版
+// 用固定密钥（否则每次重启换 key，用户存的链接就失效了）。
+func magpieEnv(cfg Config) []string {
+	env := make([]string, 0, 2)
+	if cfg.MagpieDataDir != "" {
+		env = append(env, "MAGPIE_CONFIG="+cfg.MagpieDataDir)
+	}
+	if cfg.MagpieKey != "" {
+		env = append(env, "MAGPIE_WEB_KEY="+cfg.MagpieKey)
+	}
+	return env
+}
+
 // Start 用配置里的可执行文件与参数拉起 magpie。
 func (m *MagpieManager) Start() error {
 	m.mu.Lock()
@@ -167,18 +182,21 @@ func (m *MagpieManager) Start() error {
 	if len(args) == 0 {
 		args = []string{"web", "--no-open", "--addr", "127.0.0.1:3425"}
 	}
+	// 先探一次 --version：可执行文件起不来（缺动态库、架构不符）时能立刻
+	// 把真正的原因（比如 libwebkit2gtk-4.1.so.0 not found）报给用户，
+	// 而不是先回「已启动」再让进程悄悄退出。
+	if out, err := probeBinaryEnv(bin, magpieEnv(cfg)); err != nil {
+		return fmt.Errorf("magpie 无法运行（%s）：%s", bin, out)
+	}
 	cmd := exec.Command(bin, args...)
-	cmd.Env = os.Environ()
-	if cfg.MagpieDataDir != "" {
-		cmd.Env = append(cmd.Env, "MAGPIE_CONFIG="+cfg.MagpieDataDir)
-	}
-	if cfg.MagpieKey != "" {
-		cmd.Env = append(cmd.Env, "MAGPIE_WEB_KEY="+cfg.MagpieKey)
-	}
+	cmd.Env = append(os.Environ(), magpieEnv(cfg)...)
 	cmd.Dir = filepath.Dir(bin)
-	// 子进程输出透传到日志流（RAW 级别），这样「日志」页能看到 magpie 的启动过程。
-	cmd.Stdout = logs
-	cmd.Stderr = logs
+	// 子进程输出透传到日志流（RAW 级别），这样「日志」页能看到 magpie 的启动过程；
+	// 同时留一份尾部，启动后立刻退出时用它补全错误信息。
+	tail := newTailBuffer(8 << 10)
+	out := io.MultiWriter(logs, tail)
+	cmd.Stdout = out
+	cmd.Stderr = out
 	detachProcess(cmd)
 
 	if err := cmd.Start(); err != nil {
@@ -197,7 +215,11 @@ func (m *MagpieManager) Start() error {
 		}
 		m.mu.Unlock()
 		if err != nil {
-			logWarn("magpie 进程退出：%v", err)
+			if detail := tail.lastLines(3); detail != "" {
+				logWarn("magpie 进程退出：%v（%s）", err, detail)
+			} else {
+				logWarn("magpie 进程退出：%v", err)
+			}
 		} else {
 			logInfo("magpie 进程已退出")
 		}

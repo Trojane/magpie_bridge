@@ -237,6 +237,10 @@ onBeforeUnmount(stopPolling)
         </p>
 
         <p v-if="data && !data.managed" class="mt-3 shrink-0 text-[11px] text-ink-faint">{{ t('version_unmanaged_hint') }}</p>
+        <!-- 当前选中的二进制跑不起来（0.1.2 之前在 Linux 上装成了桌面版，缺 WebKitGTK） -->
+        <p v-if="data?.activeBroken" class="mt-3 shrink-0 text-xs rounded-lg bg-danger/10 text-danger-ink px-3 py-2">
+          {{ t('version_active_broken') }}
+        </p>
         <p v-if="loadError" class="mt-3 shrink-0 text-xs text-danger-ink">{{ t('version_load_failed', { error: loadError }) }}</p>
 
         <div class="mt-4 flex-1 min-h-0 overflow-y-auto -mx-1 px-1">
