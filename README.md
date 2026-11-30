@@ -1,12 +1,12 @@
-# 鹊桥塔 · Magpie 控制台
+# 鹊桥 · Magpie 控制台
 
-[magpie](https://github.com/yetone/magpie) 是一个本地 LLM 网关：它把多个订阅账号、API Key 聚合成一套 OpenAI / Anthropic / Gemini 兼容接口。鹊桥塔是它的**观察面板**——看它是否在跑、额度还剩多少、最近的请求长什么样、日志里有没有异常，以及管理 magpie 的数据目录与备份。
+[magpie](https://github.com/yetone/magpie) 是一个本地 LLM 网关：它把多个订阅账号、API Key 聚合成一套 OpenAI / Anthropic / Gemini 兼容接口。鹊桥是它的**观察面板**——看它是否在跑、额度还剩多少、最近的请求长什么样、日志里有没有异常，以及管理 magpie 的数据目录与备份。
 
 它不替代 magpie 自带的网页界面（那个界面管 providers、routing、plugins），而是补上运维视角：一个能长期挂在飞牛 NAS 上、手机上也能打开的轻量控制台。
 
-- 中文名：鹊桥塔
+- 中文名：鹊桥
 - 英文名：Magpie Console
-- 包名：`magpieconsole`
+- 包名：`magpiebridge`
 - 默认端口：`8100`
 
 ## 功能
@@ -35,7 +35,7 @@
 - **magpie 进程**：是否允许控制台管理进程、可执行文件路径。启动参数由端口自动派生，不再手填。
 - **路径**：magpie 数据目录、日志文件、备份目录、控制台数据目录（只读）。
 - **更新与网络**：GitHub 加速源（内置常用源 + 自定义）、网络代理（http / https / socks5）、是否自动检查 magpie 更新。
-- 页脚只显示鹊桥塔版本号。控制台没有账号体系：登录交给飞牛统一网关，直接访问时只监听 `127.0.0.1`。
+- 页脚只显示鹊桥版本号。控制台没有账号体系：登录交给飞牛统一网关，直接访问时只监听 `127.0.0.1`。
 
 ### 日志
 
@@ -55,7 +55,7 @@
 └───────────────┬─────────────────────────────┘
                 │ 同源 HTTP + SSE（长连接）
 ┌───────────────▼─────────────────────────────┐
-│ magpie-console（Go，单二进制，纯标准库）      │
+│ magpie-bridge（Go，单二进制，纯标准库）      │
 │   ├─ 静态资源：go:embed 前端产物              │
 │   ├─ 鉴权：交给飞牛统一网关（unix socket）    │
 │   ├─ 采集：magpie HTTP API + usage.jsonl      │
@@ -74,17 +74,17 @@
 - **用量与额度来自 magpie 自己的接口**（`/v1/magpie/usage`、`/v1/magpie/quotas`、`/v1/models` 等）；只有「访问 magpie 记录」需要读 magpie 数据目录里的 `usage.jsonl`——因为接口返回的请求明细不含 `client_ip`，而文件是 append-only 的明文 JSONL，读取时只取末尾 512KB 并跳过坏行，格式变化最多让这个卡片变空，不影响其它功能。
 - **日志是「tail 文件 + 结构化输出」的混合流。** 控制台自己的日志走 ring buffer（内存 4000 条）+ 文件；magpie 的日志按 300ms 轮询增量读取，首次只读末尾 128KB。两边都通过 SSE 推送快照，前端整份替换，重连后能自愈。
 - **SSE 而不是轮询。** 后端推、前端收，省电且移动端更稳；响应头带 `X-Accel-Buffering: no`，否则飞牛网关 / nginx 会把事件攒成一批再发，表现为「要等 30 秒才出结果」。
-- **同时监听 TCP 与 unix socket。** 飞牛网关（`trim_http_cgi`）不连端口，而是连应用目录下的 `magpieconsole.sock`（由 `app/ui/config` 的 `gatewaySocket` 指定）。少一个监听，桌面点开就是 Bad Gateway，所以这两个名字必须一致，`tools/build_fpk.py` 里有对应的自检。
+- **同时监听 TCP 与 unix socket。** 飞牛网关（`trim_http_cgi`）不连端口，而是连应用目录下的 `magpiebridge.sock`（由 `app/ui/config` 的 `gatewaySocket` 指定）。少一个监听，桌面点开就是 Bad Gateway，所以这两个名字必须一致，`tools/build_fpk.py` 里有对应的自检。
 - **前端零 UI 框架。** 只有 Vue + Tailwind，图标是内联 SVG（`src/utils/icons.ts`），没有图标库、没有组件库、没有 Web 字体，首屏 gzip 后约 60KB。
-- **两个桌面入口。** `app/ui/config` 声明了两个 `.url`：`magpieconsole.console`（鹊桥塔）与 `magpieconsole.magpie`（magpie 网页）。第二个入口把 magpie 自带的网页界面反代到 `/app/magpieconsole/magpie/`——注入 `<base>`、改写 HTML/JS/CSS 里的根绝对路径、注入 `?k=` cookie，让它在飞牛网关的子路径下也能用。magpie 网页管 providers / routing / plugins / sessions，鹊桥塔管「看状态、管版本、管目录备份、看日志」，各管一段。
-- **magpie 是双端口。** `--addr` 是网页 UI 端口，`MAGPIE_ADDR` 是网关端口。鹊桥塔启动 magpie 时注入 `MAGPIE_ADDR=127.0.0.1:<设置的端口>`，网页端口用「端口 + 1」；网关绑定回环时本机请求免密，所以控制台直连网关不发 Bearer 头。网页密钥（`MAGPIE_WEB_KEY`）只用于反代时注入 cookie，不暴露给用户。
+- **两个桌面入口。** `app/ui/config` 声明了两个 `.url`：`magpiebridge.console`（鹊桥）与 `magpiebridge.magpie`（magpie 网页）。第二个入口把 magpie 自带的网页界面反代到 `/app/magpiebridge/magpie/`——注入 `<base>`、改写 HTML/JS/CSS 里的根绝对路径、注入 `?k=` cookie，让它在飞牛网关的子路径下也能用。magpie 网页管 providers / routing / plugins / sessions，鹊桥管「看状态、管版本、管目录备份、看日志」，各管一段。
+- **magpie 是双端口。** `--addr` 是网页 UI 端口，`MAGPIE_ADDR` 是网关端口。鹊桥启动 magpie 时注入 `MAGPIE_ADDR=127.0.0.1:<设置的端口>`，网页端口用「端口 + 1」；网关绑定回环时本机请求免密，所以控制台直连网关不发 Bearer 头。网页密钥（`MAGPIE_WEB_KEY`）只用于反代时注入 cookie，不暴露给用户。
 
 ### 目录结构
 
 ```
-magpie-console/
+magpie-bridge/
 ├── src/
-│   ├── magpie-console-go/
+│   ├── magpie-bridge-go/
 │   │   ├── backend/                 Go 后端（纯标准库）
 │   │   │   ├── main.go              入口、中间件、优雅关闭
 │   │   │   ├── api.go               路由表
@@ -111,7 +111,7 @@ magpie-console/
 │   │           ├── composables/     SSE、主题、i18n、弹窗可访问性
 │   │           ├── stores/          toast、日志清除状态
 │   │           └── utils/           图标、格式化
-│   └── magpie-console-fpk/          飞牛 FPK 外壳
+│   └── magpie-bridge-fpk/          飞牛 FPK 外壳
 │       ├── manifest                 应用元数据
 │       ├── cmd/                     安装 / 启动 / 停止 / 卸载脚本
 │       ├── config/                  权限与共享目录声明
@@ -131,7 +131,7 @@ python tools/build.py                 # 出 x86 包（当前只适配 x86）
 python tools/build.py --skip-frontend # 前端没改时跳过
 ```
 
-产物在 `dist-fpk/magpieconsole_<平台>_<版本>.fpk`，脚本最后会打印字节数与 SHA-256。
+产物在 `dist-fpk/magpiebridge_<平台>_<版本>.fpk`，脚本最后会打印字节数与 SHA-256。
 
 Go 不在 PATH 上时可以指定：
 
@@ -142,27 +142,27 @@ GO_BIN=/path/to/go python tools/build.py
 ## 直接运行（不打包）
 
 ```bash
-cd src/magpie-console-go/backend
-go build -o magpie-console .
-./magpie-console --addr 127.0.0.1:8100 --no-open
+cd src/magpie-bridge-go/backend
+go build -o magpie-bridge .
+./magpie-bridge --addr 127.0.0.1:8100 --no-open
 ```
 
 控制台没有登录口令：直接访问时只监听 `127.0.0.1`，通过飞牛网关访问时由网关统一鉴权。
 
 | 参数 | 环境变量 | 说明 |
 | --- | --- | --- |
-| `--addr` | `MAGPIE_CONSOLE_ADDR` | 监听地址，默认 `127.0.0.1:8100` |
-| `--data` | `MAGPIE_CONSOLE_DATA` | 控制台数据目录（配置、日志、已下载的 magpie 版本） |
-| `--base` | `MAGPIE_CONSOLE_BASE` | 挂在反代子路径下时的前缀，如 `/app/magpieconsole` |
-| `--sock` | `MAGPIE_CONSOLE_SOCK` | 额外监听的 unix socket 路径（飞牛网关通过它访问应用） |
-| `--no-open` | `MAGPIE_CONSOLE_NO_OPEN` | 不自动打开浏览器 |
+| `--addr` | `MAGPIE_BRIDGE_ADDR` | 监听地址，默认 `127.0.0.1:8100` |
+| `--data` | `MAGPIE_BRIDGE_DATA` | 控制台数据目录（配置、日志、已下载的 magpie 版本） |
+| `--base` | `MAGPIE_BRIDGE_BASE` | 挂在反代子路径下时的前缀，如 `/app/magpiebridge` |
+| `--sock` | `MAGPIE_BRIDGE_SOCK` | 额外监听的 unix socket 路径（飞牛网关通过它访问应用） |
+| `--no-open` | `MAGPIE_BRIDGE_NO_OPEN` | 不自动打开浏览器 |
 | `--version` | | 打印版本号 |
 
 magpie 自身的位置也可以用环境变量指定：`MAGPIE_BIN`、`MAGPIE_CONFIG`、`MAGPIE_LOG`。不指定就按平台惯例自动探测。
 
 ## 版本号
 
-`a.b.c`（主版本.功能.修复）：修 bug 时 `c+1`，加功能时 `b+1` 且 `c` 归零，主版本由维护者决定。每次发布同步改 `src/magpie-console-fpk/manifest` 的 `version`，构建脚本会把它注入二进制的 `main.consoleVersion`。
+`a.b.c`（主版本.功能.修复）：修 bug 时 `c+1`，加功能时 `b+1` 且 `c` 归零，主版本由维护者决定。每次发布同步改 `src/magpie-bridge-fpk/manifest` 的 `version`，构建脚本会把它注入二进制的 `main.consoleVersion`。
 
 ## 许可
 

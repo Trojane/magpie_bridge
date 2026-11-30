@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""一键构建 magpie-console FPK（Windows / Linux / macOS 通用）。
+"""一键构建 magpie-bridge FPK（Windows / Linux / macOS 通用）。
 
 做的事：
   1. 前端：node_modules 不存在时 npm install，然后 npm run build；
   2. 把 frontend/dist 拷进 backend/embed（go:embed 要求目录非空）；
-  3. 后端：GOOS=linux 交叉编译 Go 二进制到 magpie-console-fpk/app/bin/；
+  3. 后端：GOOS=linux 交叉编译 Go 二进制到 magpie-bridge-fpk/app/bin/；
   4. 打包：调用 tools/build_fpk.py 生成 FPK，并打印 SHA-256。
 
 用法：
@@ -28,11 +28,11 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, ".."))
-GO_DIR = os.path.join(REPO, "src", "magpie-console-go", "backend")
-FE_DIR = os.path.join(REPO, "src", "magpie-console-go", "frontend")
-FPK_DIR = os.path.join(REPO, "src", "magpie-console-fpk")
+GO_DIR = os.path.join(REPO, "src", "magpie-bridge-go", "backend")
+FE_DIR = os.path.join(REPO, "src", "magpie-bridge-go", "frontend")
+FPK_DIR = os.path.join(REPO, "src", "magpie-bridge-fpk")
 EMBED_DIR = os.path.join(GO_DIR, "embed")
-BIN_PATH = os.path.join(FPK_DIR, "app", "bin", "magpie-console")
+BIN_PATH = os.path.join(FPK_DIR, "app", "bin", "magpie-bridge")
 
 ARCHS = {"x86": "amd64"}
 
@@ -135,7 +135,7 @@ def sha256(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="构建 magpieconsole FPK")
+    parser = argparse.ArgumentParser(description="构建 magpiebridge FPK")
     parser.add_argument("--arch", choices=["x86"], default="x86", help="目标架构（目前只支持 x86）")
     parser.add_argument("--skip-frontend", action="store_true", help="复用已有 frontend/dist")
     parser.add_argument("--skip-backend", action="store_true", help="跳过 Go 编译（二进制已就绪）")
@@ -159,7 +159,7 @@ def main():
 
     print("\n构建完成：")
     for arch in archs:
-        out = os.path.join(os.path.abspath(args.out_dir), f"magpieconsole_{arch}_{version}.fpk")
+        out = os.path.join(os.path.abspath(args.out_dir), f"magpiebridge_{arch}_{version}.fpk")
         if os.path.isfile(out):
             print(f"  {out}\n    {os.path.getsize(out)} 字节  SHA-256 {sha256(out)}")
 

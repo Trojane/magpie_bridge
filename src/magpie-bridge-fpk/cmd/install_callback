@@ -1,0 +1,24 @@
+#!/bin/bash
+set -u
+
+APPDIR="${TRIM_APPDEST:-$(CDPATH= cd -- "$(dirname -- "$0")/../app" && pwd)}"
+VARDIR="${TRIM_PKGVAR:-${APPDIR}/../var}"
+mkdir -p "$VARDIR"
+
+# 数据共享目录：控制台本身不往里写东西，但用户可能想从文件管理器看到备份包。
+# 只负责把目录建出来，具体备份路径由「设置 → 路径」里的 backupDir 决定。
+SHARE_ROOT="${TRIM_DATA_SHARE_PATHS%%:*}"
+if [ -z "$SHARE_ROOT" ]; then
+  for cand in /vol*/@appshare/magpie-bridge /var/apps/magpiebridge/share/magpie-bridge; do
+    if [ -d "$cand" ]; then SHARE_ROOT="$cand"; break; fi
+  done
+fi
+if [ -n "$SHARE_ROOT" ]; then
+  mkdir -p "$SHARE_ROOT/backups" 2>/dev/null || true
+fi
+
+# config.json 由控制台自己在首次启动时生成（含随机会话密钥与 PBKDF2 口令哈希），
+# 安装脚本不预先写一份，避免与后端默认值不一致、也避免把口令明文落盘。
+chmod +x "$APPDIR/bin/magpie-bridge" 2>/dev/null || true
+chmod 755 "$APPDIR" 2>/dev/null || true
+exit 0

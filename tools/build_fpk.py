@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""把 magpie-console-fpk/ 打包成可安装的 FPK。
+"""把 magpie-bridge-fpk/ 打包成可安装的 FPK。
 
 用法：
     python tools/build_fpk.py                    # x86（读取 manifest 的 platform）
     python tools/build_fpk.py --out-dir dist     # 自定义输出目录
 
-输出：<out-dir>/magpieconsole_<platform>_<manifest 版本>.fpk
+输出：<out-dir>/magpiebridge_<platform>_<manifest 版本>.fpk
 
 规则：
 - 外壳的 cmd/config/wizard/manifest/图标一律取自源码目录，绝不复用旧包；
@@ -26,7 +26,7 @@ import tarfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, ".."))
-ROOT = os.path.join(REPO, "src", "magpie-console-fpk")
+ROOT = os.path.join(REPO, "src", "magpie-bridge-fpk")
 
 # 固定 mtime 让重复构建产生相同字节。
 FIXED_MTIME = 1795619359
@@ -35,9 +35,9 @@ FIXED_MTIME = 1795619359
 PLATFORMS = ("x86",)
 
 SERVICE_PORT = "8100"
-BIN_NAME = "magpie-console"
+BIN_NAME = "magpie-bridge"
 
-parser = argparse.ArgumentParser(description="打包 magpieconsole FPK")
+parser = argparse.ArgumentParser(description="打包 magpiebridge FPK")
 parser.add_argument("--platform", choices=PLATFORMS, help="目标架构（默认读 manifest）")
 parser.add_argument(
     "--out-dir",
@@ -54,16 +54,16 @@ if platform not in PLATFORMS:
 
 OUT_DIR = os.path.abspath(args.out_dir)
 os.makedirs(OUT_DIR, exist_ok=True)
-OUT = os.path.join(OUT_DIR, f"magpieconsole_{platform}_{version}.fpk")
+OUT = os.path.join(OUT_DIR, f"magpiebridge_{platform}_{version}.fpk")
 
 BIN = os.path.join(ROOT, "app", "bin", BIN_NAME)
 if not os.path.isfile(BIN):
     sys.exit(
         f"缺少后端二进制：{BIN}\n"
         "先编译（或用一键脚本）：python tools/build.py\n"
-        "手动：cd src/magpie-console-go/backend && "
+        "手动：cd src/magpie-bridge-go/backend && "
         "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' "
-        f"-o ../../magpie-console-fpk/app/bin/{BIN_NAME} ."
+        f"-o ../../magpie-bridge-fpk/app/bin/{BIN_NAME} ."
     )
 
 # 飞牛网关不走 TCP：它连 app/ui/config 里 gatewaySocket 声明的那个 unix socket。

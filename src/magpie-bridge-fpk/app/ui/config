@@ -1,0 +1,26 @@
+{
+  ".url": {
+    "magpiebridge.console": {
+      "title": "鹊桥",
+      "icon": "images/icon-{0}.png",
+      "type": "iframe",
+      "protocol": "http",
+      "port": "",
+      "url": "/app/magpiebridge",
+      "allUsers": false,
+      "gatewaySocket": "magpiebridge.sock",
+      "gatewayPrefix": "/app/magpiebridge"
+    },
+    "magpiebridge.magpie": {
+      "title": "magpie",
+      "icon": "images/icon-magpie-{0}.png",
+      "type": "iframe",
+      "protocol": "http",
+      "port": "",
+      "url": "/app/magpiebridge/magpie/",
+      "allUsers": false,
+      "gatewaySocket": "magpiebridge.sock",
+      "gatewayPrefix": "/app/magpiebridge"
+    }
+  }
+}
