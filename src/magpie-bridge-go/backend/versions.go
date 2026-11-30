@@ -590,7 +590,9 @@ func (s *server) handleVersionActivate(w http.ResponseWriter, r *http.Request) {
 				logError("切换版本后重启 magpie 失败：%v", err)
 				return
 			}
-			s.mgr.waitReady(90 * time.Second)
+			if s.mgr.waitReady(90 * time.Second) {
+				s.applyUIMode()
+			}
 		}()
 		needRestart = false
 	}

@@ -68,9 +68,9 @@ func probeBinary(bin string) (string, error) {
 	return probeBinaryEnv(bin, nil)
 }
 
-// probeBinaryEnv 同 probeBinary，但允许补充环境变量。magpie 在缺少
-// MAGPIE_CONFIG 时会用默认目录（~/.config/magpie），首次运行可能创建一堆
-// 文件，所以探活时最好把它指到控制台实际用的数据目录。
+// probeBinaryEnv 同 probeBinary，但允许补充环境变量。magpie 用
+// os.UserConfigDir()（$XDG_CONFIG_HOME 或 ~/.config）定位数据目录，首次运行可能
+// 在那里创建一堆文件，所以探活时最好把它指到控制台实际用的数据目录。
 func probeBinaryEnv(bin string, extraEnv []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

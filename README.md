@@ -158,11 +158,7 @@ go build -o magpie-bridge .
 | `--no-open` | `MAGPIE_BRIDGE_NO_OPEN` | 不自动打开浏览器 |
 | `--version` | | 打印版本号 |
 
-magpie 自身的位置也可以用环境变量指定：`MAGPIE_BIN`、`MAGPIE_CONFIG`、`MAGPIE_LOG`。不指定就按平台惯例自动探测。
-
-## 版本号
-
-`a.b.c`（主版本.功能.修复）：修 bug 时 `c+1`，加功能时 `b+1` 且 `c` 归零，主版本由维护者决定。每次发布同步改 `src/magpie-bridge-fpk/manifest` 的 `version`，构建脚本会把它注入二进制的 `main.consoleVersion`。
+magpie 自身的位置也可以用环境变量指定：`MAGPIE_BIN`。不指定就按平台惯例自动探测。magpie 的数据目录由它自己按 `os.UserConfigDir()`（`$XDG_CONFIG_HOME` 或 `~/.config`，Windows 上是 `%APPDATA%`）定位；控制台拉起 magpie 时会按「设置 › magpie 数据目录」注入 `XDG_CONFIG_HOME`，所以两边看到的永远是同一个目录。
 
 ## 许可
 

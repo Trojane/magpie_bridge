@@ -149,13 +149,19 @@ func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
 }
 
 // magpieEnv 是控制台拉起 magpie 时额外注入的环境变量：
-// MAGPIE_CONFIG 指到控制台看到的数据目录；MAGPIE_ADDR 把「网关」绑到用户
-// 设置的端口（回环，免密）；MAGPIE_WEB_KEY 让 magpie 网页版用固定密钥
-// （否则每次重启换 key，控制台反代时带不上 cookie）。
+// XDG_CONFIG_HOME 把 magpie 的数据目录钉到用户设置的那个（magpie 用
+// os.UserConfigDir() 定位数据目录，即 <XDG_CONFIG_HOME>/magpie）；MAGPIE_ADDR
+// 把「网关」绑到用户设置的端口（回环，免密）；MAGPIE_WEB_KEY 让 magpie 网页版
+// 用固定密钥（否则每次重启换 key，控制台反代时带不上 cookie）。
+//
+// 这里曾经注入 MAGPIE_CONFIG，但 magpie 根本没有这个环境变量（实测被静默
+// 忽略，magpie 照旧读写 ~/.config/magpie），所以改成 XDG_CONFIG_HOME：
+// Windows 上 magpie 也认它（实测 <XDG>/magpie 下会出现 settings.json、
+// gateway.json 等）。见 Config.magpieXDGDir。
 func magpieEnv(cfg Config) []string {
 	env := make([]string, 0, 3)
-	if cfg.MagpieDataDir != "" {
-		env = append(env, "MAGPIE_CONFIG="+cfg.MagpieDataDir)
+	if xdg := cfg.magpieXDGDir(); xdg != "" {
+		env = append(env, "XDG_CONFIG_HOME="+xdg)
 	}
 	// 网关端口与网页端口是分开的：MAGPIE_ADDR 指定网关，--addr 指定网页。
 	env = append(env, "MAGPIE_ADDR="+cfg.magpieAddr())
@@ -183,6 +189,13 @@ func (m *MagpieManager) Start() error {
 	}
 	if fi, err := os.Stat(bin); err != nil || fi.IsDir() {
 		return fmt.Errorf("magpie 可执行文件不存在：%s", bin)
+	}
+	// magpie 的数据目录只能是 <XDG_CONFIG_HOME>/magpie 这个形状：它自己用
+	// os.UserConfigDir() 拼路径，没有「直接指定数据目录」的开关。用户把目录改成
+	// 别的名字时，magpie 仍会读写默认目录，控制台读到的用量/设置就和 magpie 对不上，
+	// 所以这里明确提醒一句，而不是让用户对着一堆 undefined 猜。
+	if cfg.magpieXDGDir() == "" && cfg.MagpieDataDir != "" {
+		logWarn("magpie 数据目录 %s 不是以 magpie 结尾，magpie 会使用它自己的默认目录；建议改回 ~/.config/magpie", cfg.MagpieDataDir)
 	}
 	// 启动参数由端口推导：用户在设置里改了端口，这里必须跟着变，
 	// 否则 magpie 仍然监听旧端口，而控制台去新端口探活，概览页就一直是「已停止」。

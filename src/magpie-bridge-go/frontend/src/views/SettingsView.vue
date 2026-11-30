@@ -33,6 +33,7 @@ const form = reactive<Settings>({
   magpieDataDir: '',
   magpieLogFile: '',
   manageMagpie: true,
+  magpieUiMode: 'full',
   backupDir: '',
   workspaceDir: '',
   extraDirs: [],
@@ -63,6 +64,7 @@ function snapshot(): string {
     magpieDataDir: form.magpieDataDir.trim(),
     magpieLogFile: form.magpieLogFile.trim(),
     manageMagpie: form.manageMagpie,
+    magpieUiMode: form.magpieUiMode,
     backupDir: form.backupDir.trim(),
     updateCheck: form.updateCheck,
     githubMirror: form.githubMirror.trim(),
@@ -99,6 +101,7 @@ function fill(s: Settings) {
   form.magpieDataDir = s.magpieDataDir || ''
   form.magpieLogFile = s.magpieLogFile || ''
   form.manageMagpie = !!s.manageMagpie
+  form.magpieUiMode = s.magpieUiMode || 'full'
   form.backupDir = s.backupDir || ''
   form.workspaceDir = s.workspaceDir || ''
   form.updateCheck = !!s.updateCheck
@@ -232,6 +235,17 @@ onMounted(async () => {
             <span class="text-xs text-ink-soft">{{ t('settings_magpie_bin') }}</span>
             <input v-model="form.magpieBin" class="g-input w-full mt-1 font-mono text-xs" />
             <span class="text-[11px] text-ink-faint mt-1 block">{{ t('settings_magpie_bin_hint') }}</span>
+          </label>
+        </div>
+        <div class="mt-4">
+          <label class="block">
+            <span class="text-xs text-ink-soft">{{ t('settings_magpie_ui_mode') }}</span>
+            <select v-model="form.magpieUiMode" class="g-input w-full mt-1 text-xs">
+              <option value="full">{{ t('settings_magpie_ui_mode_full') }}</option>
+              <option value="gateway">{{ t('settings_magpie_ui_mode_gateway') }}</option>
+              <option value="auto">{{ t('settings_magpie_ui_mode_auto') }}</option>
+            </select>
+            <span class="text-[11px] text-ink-faint mt-1 block">{{ t('settings_magpie_ui_mode_hint') }}</span>
           </label>
         </div>
         <p class="text-[11px] text-ink-faint mt-3">{{ t('settings_magpie_args_note') }}</p>

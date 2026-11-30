@@ -56,7 +56,13 @@ func detectMagpieBin() string {
 	return ""
 }
 
-// detectMagpieDataDir 找 magpie 的数据目录（等价 MAGPIE_CONFIG）。
+// detectMagpieDataDir 找 magpie 的数据目录。
+//
+// magpie 用 os.UserConfigDir() 定位自己的数据目录（<配置目录>/magpie）：Linux 与
+// macOS 上是 $XDG_CONFIG_HOME 或 ~/.config，Windows 上是 %APPDATA%。它**没有**
+// MAGPIE_CONFIG 这个变量（曾经以为有，实测被静默忽略，magpie 照旧读写默认目录），
+// 所以这里只在环境里显式给了 MAGPIE_CONFIG 时兼容性地认它，其余按 magpie 自己
+// 的规则推。
 func detectMagpieDataDir() string {
 	if v := strings.TrimSpace(os.Getenv("MAGPIE_CONFIG")); v != "" {
 		return v
@@ -65,8 +71,11 @@ func detectMagpieDataDir() string {
 	if err != nil {
 		return ""
 	}
-	// 新版默认 ~/.config/magpie；Windows 上部分版本用 %APPDATA%\magpie。
-	candidates := []string{filepath.Join(home, ".config", "magpie")}
+	candidates := make([]string, 0, 4)
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		candidates = append(candidates, filepath.Join(xdg, "magpie"))
+	}
+	candidates = append(candidates, filepath.Join(home, ".config", "magpie"))
 	if runtime.GOOS == "windows" {
 		if ad := os.Getenv("APPDATA"); ad != "" {
 			candidates = append(candidates, filepath.Join(ad, "magpie"))
@@ -74,8 +83,6 @@ func detectMagpieDataDir() string {
 		if la := os.Getenv("LOCALAPPDATA"); la != "" {
 			candidates = append(candidates, filepath.Join(la, "magpie"))
 		}
-	} else if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		candidates = append([]string{filepath.Join(xdg, "magpie")}, candidates...)
 	}
 	// 优先返回「已经存在且看起来像数据目录」的那个（含 settings.json 或 providers.json）。
 	for _, c := range candidates {

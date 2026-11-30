@@ -137,7 +137,9 @@ func (s *server) handleMagpieStart(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		if !s.mgr.waitReady(90 * time.Second) {
 			logWarn("magpie 启动后 90 秒内仍不可用")
+			return
 		}
+		s.applyUIMode()
 		s.mgr.notify()
 	}()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -160,7 +162,9 @@ func (s *server) handleMagpieRestart(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		if !s.mgr.waitReady(90 * time.Second) {
 			logWarn("magpie 重启后 90 秒内仍不可用")
+			return
 		}
+		s.applyUIMode()
 		s.mgr.notify()
 	}()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -336,6 +340,7 @@ type PublicSettings struct {
 	MagpieDataDir string     `json:"magpieDataDir"`
 	MagpieLogFile string     `json:"magpieLogFile"`
 	ManageMagpie  bool       `json:"manageMagpie"`
+	MagpieUIMode  string     `json:"magpieUiMode"`
 	BackupDir     string     `json:"backupDir"`
 	WorkspaceDir  string     `json:"workspaceDir"`
 	ExtraDirs     []ExtraDir `json:"extraDirs"`
@@ -355,6 +360,7 @@ func (s *server) publicSettings() PublicSettings {
 		MagpieDataDir:  cfg.MagpieDataDir,
 		MagpieLogFile:  cfg.MagpieLogFile,
 		ManageMagpie:   cfg.ManageMagpie,
+		MagpieUIMode:   cfg.magpieUIMode(),
 		BackupDir:      cfg.BackupDir,
 		WorkspaceDir:   cfg.WorkspaceDir,
 		ExtraDirs:      cfg.ExtraDirs,
@@ -388,6 +394,14 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		c.MagpieDataDir = expandPath(body.MagpieDataDir)
 		c.MagpieLogFile = expandPath(body.MagpieLogFile)
 		c.ManageMagpie = body.ManageMagpie
+		switch body.MagpieUIMode {
+		case uiModeFull, uiModeGateway, uiModeAuto:
+			c.MagpieUIMode = body.MagpieUIMode
+		case "":
+			c.MagpieUIMode = defaultMagpieUIMode
+		default:
+			return fmt.Errorf("界面形态只能是 full、gateway 或 auto")
+		}
 		if d := expandPath(body.BackupDir); d != "" {
 			c.BackupDir = d
 		}
@@ -411,6 +425,11 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		if moved, failed := migrateBackups(oldCfg.BackupDir, newDir); moved > 0 || failed > 0 {
 			logInfo("备份目录已迁移：%d 个文件搬到了 %s（失败 %d 个）", moved, newDir, failed)
 		}
+	}
+	// 界面形态改了，正在跑的 magpie 不会自己去读新值（它只在启动时判定），
+	// 所以立刻写进 magpie 的设置里；写不进去也不影响保存本身。
+	if s.store.Get().magpieUIMode() != oldCfg.magpieUIMode() {
+		go s.applyUIMode()
 	}
 	logInfo("设置已更新")
 	writeJSON(w, http.StatusOK, s.publicSettings())

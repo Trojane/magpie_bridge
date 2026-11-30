@@ -70,9 +70,13 @@ start() {
   export MAGPIE_BRIDGE_SOCK="$APPDIR/magpiebridge.sock"
   export MAGPIE_BRIDGE_NO_OPEN=1
 
-  # magpie 的数据目录与日志位置：平台若注入 MAGPIE_CONFIG 就透传，
-  # 否则由控制台按平台约定自动探测，用户可在「设置」页覆盖。
-  [ -n "${MAGPIE_CONFIG:-}" ] && export MAGPIE_CONFIG
+  # magpie 的数据目录：magpie 用 os.UserConfigDir()（$XDG_CONFIG_HOME 或 ~/.config），
+  # 没有 MAGPIE_CONFIG 这个变量（实测会被静默忽略）。控制台拉起 magpie 时会按设置里的
+  # 「magpie 数据目录」注入 XDG_CONFIG_HOME，所以这里只需要保证 HOME 可写。
+  if [ -n "${MAGPIE_CONFIG:-}" ]; then
+    # 平台若显式给了 MAGPIE_CONFIG，把它当成 magpie 数据目录，用 XDG_CONFIG_HOME 转达。
+    export XDG_CONFIG_HOME="$(dirname "$MAGPIE_CONFIG")"
+  fi
 
   nohup "$BIN" >> "$LOG_FILE" 2>&1 &
   echo $! > "$PID_FILE"

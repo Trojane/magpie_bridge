@@ -20,6 +20,17 @@ const configVersion = 3
 // defaultMagpiePort 是 magpie 网关的默认端口。
 const defaultMagpiePort = 3425
 
+// magpie 网页界面的三种形态，见 Config.MagpieUIMode。
+const (
+	uiModeFull    = "full"
+	uiModeGateway = "gateway"
+	uiModeAuto    = "auto"
+)
+
+// defaultMagpieUIMode 默认走完整模式：NAS 上一般没装 agent，magpie 会自动进网关
+// 模式，界面比 Windows 少掉 Agents 与 Library 的子页，看起来像「功能缺失」。
+const defaultMagpieUIMode = uiModeFull
+
 // ExtraDir 是用户在「目录」页手动添加的目录（用于备份与快捷打开）。
 type ExtraDir struct {
 	ID      string    `json:"id"`
@@ -51,6 +62,16 @@ type Config struct {
 	MagpieDataDir string `json:"magpieDataDir"`
 	MagpieLogFile string `json:"magpieLogFile"`
 	ManageMagpie  bool   `json:"manageMagpie"`
+
+	// MagpieUIMode 决定 magpie 网页界面的形态（不是控制台自己的界面）：
+	//   "full"    完整模式，Agents / Library 全都在（默认）
+	//   "gateway" 网关模式，只有网关相关的页，没有 Agents 标签
+	//   "auto"    由 magpie 自己判断：magpie web --gateway，或本机没装任何 agent 时进网关模式
+	//
+	// 这个值不通过环境变量传（magpie 没有对应 env），而是拉起 magpie 之后调它的
+	// POST /api/settings/gateway-mode 写进 magpie 自己的设置里。默认给 full，是因为
+	// NAS 上通常没装 agent，magpie 会自动进网关模式，用户看到的界面比 Windows 少一半。
+	MagpieUIMode string `json:"magpieUiMode"`
 
 	// 目录
 	BackupDir    string     `json:"backupDir"`
@@ -150,6 +171,20 @@ func defaultConfig() *Config {
 	return cfg
 }
 
+// magpieXDGDir 返回要注入给 magpie 的 XDG_CONFIG_HOME，空表示不注入。
+//
+// magpie 用 os.UserConfigDir() 定位自己的数据目录，也就是 <XDG_CONFIG_HOME>/magpie；
+// 它没有 MAGPIE_CONFIG 这类「直接指定数据目录」的变量（实测 MAGPIE_CONFIG 被静默
+// 忽略）。所以只有当配置里的数据目录本身就是「…/magpie」这种布局时，才能用 XDG
+// 把它钉死；换成别的目录名，magpie 仍然会用自己的默认目录。
+func (c Config) magpieXDGDir() string {
+	dir := strings.TrimRight(strings.TrimSpace(c.MagpieDataDir), `/\`)
+	if dir == "" || !strings.EqualFold(filepath.Base(dir), "magpie") {
+		return ""
+	}
+	return filepath.Dir(dir)
+}
+
 // magpieAddr 是 magpie 网关的监听地址，永远是本机回环。
 // 回环网关免密：magpie 对 127.0.0.1 上的请求不要求密钥，所以控制台访问它
 // 时不带 Authorization 头（带一个错的 key 反而会被判 401）。
@@ -195,6 +230,29 @@ func (c Config) magpiePort() int {
 	return c.MagpiePort
 }
 
+// magpieUIMode 返回规范化的界面形态，非法值一律回落默认的完整模式。
+func (c Config) magpieUIMode() string {
+	switch c.MagpieUIMode {
+	case uiModeFull, uiModeGateway, uiModeAuto:
+		return c.MagpieUIMode
+	default:
+		return defaultMagpieUIMode
+	}
+}
+
+// gatewayModeSetting 把界面形态翻译成 magpie 的 gatewayMode 取值：
+// "off" 完整、 "on" 网关、 "" 自动。
+func (c Config) gatewayModeSetting() string {
+	switch c.magpieUIMode() {
+	case uiModeGateway:
+		return "on"
+	case uiModeAuto:
+		return ""
+	default:
+		return "off"
+	}
+}
+
 // applyDefaults 补齐空字段。老配置升级后新增的字段走这里，不需要迁移脚本。
 func (c *Config) applyDefaults() {
 	if c.ConfigVersion != configVersion {
@@ -216,6 +274,10 @@ func (c *Config) applyDefaults() {
 	}
 	if c.MagpieLogFile == "" {
 		c.MagpieLogFile = detectMagpieLogFile(c.MagpieDataDir)
+	}
+	if c.magpieUIMode() != c.MagpieUIMode {
+		// 空值或非法值（老配置升级上来是空串）统一写成默认的完整模式。
+		c.MagpieUIMode = defaultMagpieUIMode
 	}
 	if c.BackupDir == "" {
 		c.BackupDir = filepath.Join(filepath.Dir(c.MagpieDataDir), "magpie-bridge-backups")

@@ -93,6 +93,25 @@ func main() {
 	}
 	logInfo("已监听 http://%s%s", listenAddr, base)
 
+	// 控制台重启时 magpie 可能还在跑：它不会自己重读界面形态，这里补一次。
+	// 只试一轮，失败了等用户在界面上点启动/重启或改设置。
+	go func() {
+		for i := 0; i < 20; i++ {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			err := srv.client.Ping(ctx)
+			cancel()
+			if err == nil {
+				srv.applyUIMode()
+				return
+			}
+			select {
+			case <-stopTail:
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}()
+
 	// 飞牛的网关不走 TCP，而是连应用目录下的 unix socket（manifest 旁边的
 	// app/ui/config 里用 gatewaySocket 声明）。少了这个监听，页面会直接报 Bad Gateway。
 	if sockPath != "" {

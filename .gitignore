@@ -7,6 +7,10 @@
 node_modules/
 /src/magpie-bridge-go/frontend/dist/
 
+# 本机编译产物
+/src/magpie-bridge-go/backend/backend.exe
+/src/magpie-bridge-go/frontend/.vitest/
+
 # 后端嵌入的前端产物（由 tools/build.py 生成）
 /src/magpie-bridge-go/backend/embed/*
 !/src/magpie-bridge-go/backend/embed/.gitkeep

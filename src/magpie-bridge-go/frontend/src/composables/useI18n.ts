@@ -229,6 +229,11 @@ const zh = {
   settings_magpie_bin: 'magpie 可执行文件',
   settings_magpie_bin_hint: '留空自动探测；也可以从概览的版本管理里切换',
   settings_magpie_args_note: '启动参数由端口自动推导，不再单独编辑，避免与端口设置不一致',
+  settings_magpie_ui_mode: 'magpie 界面形态',
+  settings_magpie_ui_mode_hint: '完整模式显示 Agents 与 Library 全部页面；网关模式只有网关相关页面。默认完整模式。',
+  settings_magpie_ui_mode_full: '完整模式',
+  settings_magpie_ui_mode_gateway: '网关模式',
+  settings_magpie_ui_mode_auto: '自动（由 magpie 判断）',
 
   settings_section_paths: '路径',
   settings_magpie_data_dir: 'magpie 数据目录',
@@ -509,6 +514,11 @@ const en: Record<string, string> = {
   settings_magpie_bin: 'magpie executable',
   settings_magpie_bin_hint: 'Leave empty to detect automatically; you can also switch versions from the overview page',
   settings_magpie_args_note: 'Start arguments are derived from the port, so they can never disagree with it',
+  settings_magpie_ui_mode: 'magpie interface mode',
+  settings_magpie_ui_mode_hint: 'Full shows the Agents and Library pages; gateway mode keeps only the gateway pages. Full is the default.',
+  settings_magpie_ui_mode_full: 'Full',
+  settings_magpie_ui_mode_gateway: 'Gateway',
+  settings_magpie_ui_mode_auto: 'Automatic (let magpie decide)',
 
   settings_section_paths: 'Paths',
   settings_magpie_data_dir: 'magpie data directory',

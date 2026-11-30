@@ -236,6 +236,7 @@ export interface Settings {
   magpieDataDir: string
   magpieLogFile: string
   manageMagpie: boolean
+  magpieUiMode: string
   backupDir: string
   workspaceDir: string
   extraDirs: { id: string; path: string; label?: string; addedAt: string }[]
