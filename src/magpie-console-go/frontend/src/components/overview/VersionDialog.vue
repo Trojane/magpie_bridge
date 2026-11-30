@@ -227,9 +227,13 @@ onBeforeUnmount(stopPolling)
           </div>
         </div>
 
-        <p v-if="needRestart" class="mt-4 shrink-0 text-xs rounded-lg bg-warning/10 text-warning-ink px-3 py-2 flex items-center gap-2">
+        <!-- magpie 不是控制台启动的时候，控制台没有权限重启它，按钮点了只会报错 -->
+        <p v-if="needRestart && data?.managed" class="mt-4 shrink-0 text-xs rounded-lg bg-warning/10 text-warning-ink px-3 py-2 flex items-center gap-2">
           <span class="flex-1">{{ t('version_need_restart') }}</span>
           <button class="font-medium underline" @click="restartNow">{{ t('version_restart_now') }}</button>
+        </p>
+        <p v-else-if="needRestart" class="mt-4 shrink-0 text-xs rounded-lg bg-warning/10 text-warning-ink px-3 py-2">
+          {{ t('version_need_restart') }}
         </p>
 
         <p v-if="data && !data.managed" class="mt-3 shrink-0 text-[11px] text-ink-faint">{{ t('version_unmanaged_hint') }}</p>
