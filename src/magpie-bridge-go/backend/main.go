@@ -96,6 +96,11 @@ func main() {
 	// 控制台重启时 magpie 可能还在跑：它不会自己重读界面形态，这里补一次。
 	// 只试一轮，失败了等用户在界面上点启动/重启或改设置。
 	go func() {
+		// 先清残留：卸载时选了「删除全部数据」、旧版本又没停 magpie，就会留下
+		// 一个「程序文件已删、进程还在占端口」的孤儿。不清掉的话，重装后界面
+		// 显示一个重启不了的「运行中」，点启动还会撞端口。
+		srv.mgr.reapOrphan()
+
 		for i := 0; i < 20; i++ {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			err := srv.client.Ping(ctx)

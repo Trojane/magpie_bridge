@@ -83,6 +83,30 @@ func procExePath(pid int) string {
 	return syscall.UTF16ToString(buf[:size])
 }
 
+// procExeDeleted 判断进程的可执行文件是不是已经被删掉了。
+//
+// Linux 上内核会在 /proc/<pid>/exe 末尾加 " (deleted)"；Windows 上文件被删时
+// 通常无法再打开/读取，等同于「读不到路径」。两种情况都返回 true。
+func procExeDeleted(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	return procExePath(pid) == ""
+}
+
+// procInfo 描述一个进程：PID 和它的可执行文件路径。
+type procInfo struct {
+	PID     int
+	Exe     string
+	Deleted bool // 可执行文件已被删除
+}
+
+// listProcesses 在 Windows 上返回空表：开发机不需要「扫残留进程」这套逻辑
+// （它靠 /proc，Windows 没有）。正式构建走 proc_unix.go。
+func listProcesses() []procInfo {
+	return nil
+}
+
 // procAlive 判断 PID 是否还存在。
 func procAlive(pid int) bool {
 	if pid <= 0 {

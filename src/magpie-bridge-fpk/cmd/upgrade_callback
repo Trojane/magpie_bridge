@@ -1,6 +1,9 @@
 #!/bin/bash
 set -u
 
+# 升级不动 magpie：它的二进制在 <数据目录>/magpie/versions 下，升级只替换
+# $APPDIR 里的控制台本体，magpie 可以继续给 agents 供网关。新控制台起来后会
+# 探测到它在跑并接管（补写密钥与界面形态）。
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 "$SCRIPT_DIR/install_callback" >/dev/null 2>&1 || true
 exit 0

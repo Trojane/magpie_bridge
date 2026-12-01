@@ -208,12 +208,36 @@ func (m *MagpieManager) ownsBinary(pid int) bool {
 	if exe == "" {
 		return false
 	}
-	root := filepath.Clean(filepath.Join(m.store.Dir(), "magpie", "versions"))
-	rel, err := filepath.Rel(root, filepath.Clean(exe))
-	if err != nil {
-		return false
+	exe = filepath.Clean(exe)
+	root := filepath.Join(m.store.Dir(), "magpie", "versions")
+	// 两个候选都要比：控制台是用 $VARDIR 原值拼路径启动 magpie 的，所以
+	// /proc/<pid>/exe 里通常也是未解析的形式；但数据目录在飞牛上是个符号链接
+	// （/var/apps/<app>/var -> /vol1/@appdata/<app>），手工启动或换过目录时
+	// 拿到的可能是真实路径。只比一种会漏。
+	for _, r := range []string{root, realPath(root)} {
+		if r == "" {
+			continue
+		}
+		rel, err := filepath.Rel(filepath.Clean(r), exe)
+		if err != nil {
+			continue
+		}
+		if rel != "." && !strings.HasPrefix(rel, "..") {
+			return true
+		}
 	}
-	return rel != "." && !strings.HasPrefix(rel, "..")
+	return false
+}
+
+// realPath 解析符号链接，失败时返回原值（空串返回空串）。
+func realPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
 }
 
 // isAuthStatus 判断这个状态码是不是「magpie 在跑、但不让控制台读」。
@@ -427,6 +451,87 @@ func processAlive(pid int) bool {
 		return false
 	}
 	return procAlive(pid)
+}
+
+// binaryGone 判断这个 PID 跑的可执行文件是不是已经被删掉了。
+//
+// 场景：用户卸载时选了「删除全部数据」，但旧版本只停控制台、不停 magpie，
+// 数据目录被 rm -rf 之后进程还在跑——它的程序文件已经不存在了。重装后新控制台
+// 探测到它、按路径认领（ownsBinary 会剥掉 "(deleted)" 后缀），界面显示「运行中」，
+// 但点重启必然失败，因为文件根本没了。
+func (m *MagpieManager) binaryGone(pid int) bool {
+	if !m.ownsBinary(pid) {
+		return false
+	}
+	if procExeDeleted(pid) {
+		return true
+	}
+	exe := procExePath(pid)
+	if exe == "" {
+		return false
+	}
+	_, err := os.Stat(exe)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// orphanCandidates 从进程表里挑出「程序文件已被删除、且原本跑的是鹊桥版本目录下的
+// 二进制」的进程。抽成纯函数是为了能直接单测：Windows 上没法删掉正在运行的 exe，
+// 这个场景只有在 Linux 上才会真实出现。
+func orphanCandidates(procs []procInfo, root string, self int) []procInfo {
+	root = filepath.Clean(root)
+	out := make([]procInfo, 0, 1)
+	for _, p := range procs {
+		if p.PID == self || p.PID <= 0 || !p.Deleted {
+			continue
+		}
+		rel, err := filepath.Rel(root, filepath.Clean(p.Exe))
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// reapOrphan 收掉「程序文件已经被删掉」的残留 magpie，返回是否收掉了一个。
+//
+// 只处理归鹊桥管（可执行文件在版本目录下）且文件已消失的进程：这是卸载没停干净
+// 留下的孤儿，留着只会占端口、让界面显示一个重启不了的「运行中」。用户自己装或
+// 系统服务管理的 magpie 不在版本目录下，这里一律不碰。
+func (m *MagpieManager) reapOrphan() bool {
+	reaped := false
+
+	// 第一条路：magpie 还在正常应答，只是程序文件没了。
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	st := m.Status(ctx)
+	cancel()
+	if st.Running && st.PID > 0 && m.binaryGone(st.PID) {
+		logWarn("发现残留的 magpie（pid %d）：它的程序文件已被删除（多半是卸载时没停干净），正在结束它", st.PID)
+		if err := m.Stop(); err != nil {
+			logWarn("结束残留 magpie 失败：%v", err)
+		} else {
+			reaped = true
+		}
+	}
+
+	// 第二条路：magpie 已经不应答（端口被别人占了、或它自己卡住），只能扫进程表。
+	// 只在 /proc 可用的平台上有效，Windows 开发机返回空表。
+	root := filepath.Join(m.store.Dir(), "magpie", "versions")
+	for _, p := range orphanCandidates(listProcesses(), root, os.Getpid()) {
+		logWarn("发现残留的 magpie（pid %d）：程序文件 %s 已被删除，正在结束它", p.PID, p.Exe)
+		if err := interruptProcess(p.PID); err != nil {
+			_ = killProcess(p.PID)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && processAlive(p.PID) {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if processAlive(p.PID) {
+			_ = killProcess(p.PID)
+		}
+		reaped = true
+	}
+	return reaped
 }
 
 func (m *MagpieManager) Restart() error {

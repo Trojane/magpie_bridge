@@ -129,6 +129,9 @@ func (s *server) handleStatusStream(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleMagpieStart(w http.ResponseWriter, r *http.Request) {
+	// 残留进程（程序文件已被删、进程还在占端口）会让 Start 直接失败：
+	// 端口被占、magpie 报 bind 错误。先清掉它再启动。
+	s.mgr.reapOrphan()
 	if err := s.mgr.Start(); err != nil {
 		logError("启动 magpie 失败：%v", err)
 		writeErr(w, http.StatusBadRequest, err.Error())

@@ -70,7 +70,7 @@
 
 几个刻意的设计取舍：
 
-- **控制台不托管 magpie 的生命周期。** magpie 可能由用户手动启动、由桌面版托盘常驻、或由 systemd 管理。控制台只做「能 HTTP 连上就算在跑」，连不上时才允许用配置里的命令拉起它。这样控制台自身出问题也不会把 magpie 弄挂。至于「这个进程是不是我拉起的」，判定依据是**进程真实的可执行文件路径**而不是控制台内存里的子进程句柄——否则控制台一重启就把自己刚拉起的 magpie 当成外人了。
+- **控制台不托管 magpie 的生命周期。** magpie 可能由用户手动启动、由桌面版托盘常驻、或由 systemd 管理。控制台只做「能 HTTP 连上就算在跑」，连不上时才允许用配置里的命令拉起它。这样控制台自身出问题也不会把 magpie 弄挂。至于「这个进程是不是我拉起的」，判定依据是**进程真实的可执行文件路径**而不是控制台内存里的子进程句柄——否则控制台一重启就把自己刚拉起的 magpie 当成外人了。反过来，卸载时必须把自己拉起的 magpie 一起收掉（`cmd/main` 的 `stop-magpie`），否则二进制被删了进程还占着端口，重装后界面会显示一个重启不了的「运行中」。
 - **用量与额度来自 magpie 自己的接口**（`/v1/magpie/usage`、`/v1/magpie/quotas`、`/v1/models` 等）；只有「访问 magpie 记录」需要读 magpie 数据目录里的 `usage.jsonl`——因为接口返回的请求明细不含 `client_ip`，而文件是 append-only 的明文 JSONL，读取时只取末尾 512KB 并跳过坏行，格式变化最多让这个卡片变空，不影响其它功能。
 - **日志是「tail 文件 + 结构化输出」的混合流。** 控制台自己的日志走 ring buffer（内存 4000 条）+ 文件；magpie 的日志按 300ms 轮询增量读取，首次只读末尾 128KB。两边都通过 SSE 推送快照，前端整份替换，重连后能自愈。
 - **SSE 而不是轮询。** 后端推、前端收，省电且移动端更稳；响应头带 `X-Accel-Buffering: no`，否则飞牛网关 / nginx 会把事件攒成一批再发，表现为「要等 30 秒才出结果」。
@@ -90,7 +90,8 @@ magpie-bridge/
 │   │   │   ├── api.go               路由表
 │   │   │   ├── handlers.go          各接口实现
 │   │   │   ├── magpie.go            magpie API 客户端
-│   │   │   ├── magpie_manager.go    进程探测与启停
+│   │   │   ├── magpie_manager.go    进程探测、启停、清理残留
+│   │   │   ├── magpie_manager_test.go 残留进程清理的单元测试
 │   │   │   ├── magpieweb.go          magpie 网页子路径反代
 │   │   │   ├── logging.go           日志 ring buffer 与 magpie 日志 tail
 │   │   │   ├── magpie_access.go     访问 magpie 记录（读 usage.jsonl）与 SSE 封装

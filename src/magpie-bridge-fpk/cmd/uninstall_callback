@@ -3,6 +3,10 @@ set -u
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 "$SCRIPT_DIR/main" stop >/dev/null 2>&1 || true
+# 控制台自己拉起的 magpie 跑在独立会话里，停控制台不会带走它。卸载时必须一起
+# 收掉：否则「删除全部数据」删了二进制，进程还占着端口，重装后界面显示运行中
+# 但重启必然失败。
+"$SCRIPT_DIR/main" stop-magpie >/dev/null 2>&1 || true
 
 # 诊断日志：卸载后重装前可用 SSH 查看，确认脚本收到了什么。
 # （/tmp 重启后清空，仅用于排查当次卸载。）
