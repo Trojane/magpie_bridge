@@ -21,10 +21,15 @@ type MagpieClient struct {
 
 func newMagpieClient(store *ConfigStore) *MagpieClient {
 	cfg := store.Get()
+	// 连 magpie 的客户端绝不走代理：目标永远是回环地址，走了代理反而会被
+	// 代理加上 X-Forwarded-For 之类的头，magpie 就会把控制台当远端（见
+	// authorize 里的说明）。HttpProxy / MagpieProxy 只用于下载与 magpie 子进程。
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
 	return &MagpieClient{
 		base:  cfg.magpieURL(),
 		store: store,
-		http:  &http.Client{Timeout: 20 * time.Second},
+		http:  &http.Client{Transport: tr, Timeout: 20 * time.Second},
 	}
 }
 
@@ -129,7 +134,7 @@ type Usage struct {
 	CacheUnknownCall int64           `json:"cache_unknown_calls"`
 	Reasoning        int64           `json:"reasoning"`
 	Cost             float64         `json:"cost"`
-	Unpriced          float64         `json:"unpriced"`
+	Unpriced         float64         `json:"unpriced"`
 	Credits          float64         `json:"credits"`
 	Credited         float64         `json:"credited"`
 	Timed            int64           `json:"timed"`
@@ -141,32 +146,32 @@ type Usage struct {
 }
 
 type RequestRow struct {
-	RouteID     int64   `json:"route_id"`
-	T           string  `json:"t"`
-	Agent       string  `json:"agent"`
-	AgentName   string  `json:"agentName"`
-	Provider    string  `json:"provider"`
-	ProviderName string `json:"providerName"`
-	Model       string  `json:"model"`
-	Req         string  `json:"req"`
-	Served      string  `json:"served"`
-	In          int64   `json:"in"`
-	Out         int64   `json:"out"`
-	CacheRead   int64   `json:"cache_read"`
-	CacheWrite  int64   `json:"cache_write"`
-	Reasoning   int64   `json:"reasoning"`
-	Effort      string  `json:"effort"`
-	Ms          int64   `json:"ms"`
-	TTFTMs      int64   `json:"ttft_ms"`
-	Status      int     `json:"status"`
-	EP          string  `json:"ep"`
-	Stop        string  `json:"stop"`
-	Session     string  `json:"session"`
-	Credits     float64 `json:"credits"`
-	Cost        float64 `json:"cost"`
-	Priced      bool    `json:"priced"`
-	Access      string  `json:"access"`
-	Icon        string  `json:"icon"`
+	RouteID      int64   `json:"route_id"`
+	T            string  `json:"t"`
+	Agent        string  `json:"agent"`
+	AgentName    string  `json:"agentName"`
+	Provider     string  `json:"provider"`
+	ProviderName string  `json:"providerName"`
+	Model        string  `json:"model"`
+	Req          string  `json:"req"`
+	Served       string  `json:"served"`
+	In           int64   `json:"in"`
+	Out          int64   `json:"out"`
+	CacheRead    int64   `json:"cache_read"`
+	CacheWrite   int64   `json:"cache_write"`
+	Reasoning    int64   `json:"reasoning"`
+	Effort       string  `json:"effort"`
+	Ms           int64   `json:"ms"`
+	TTFTMs       int64   `json:"ttft_ms"`
+	Status       int     `json:"status"`
+	EP           string  `json:"ep"`
+	Stop         string  `json:"stop"`
+	Session      string  `json:"session"`
+	Credits      float64 `json:"credits"`
+	Cost         float64 `json:"cost"`
+	Priced       bool    `json:"priced"`
+	Access       string  `json:"access"`
+	Icon         string  `json:"icon"`
 }
 
 type QuotaWindow struct {
@@ -204,14 +209,14 @@ type Account struct {
 }
 
 type ModelInfo struct {
-	ID             string   `json:"id"`
-	DisplayName    string   `json:"display_name"`
-	OwnedBy        string   `json:"owned_by"`
-	MagpieLabel    string   `json:"magpie_label"`
-	ContextLength  int      `json:"context_length"`
-	MaxOutput      int      `json:"max_output_tokens"`
-	Modalities     []string `json:"modalities"`
-	ToolCall       bool     `json:"tool_call"`
+	ID            string   `json:"id"`
+	DisplayName   string   `json:"display_name"`
+	OwnedBy       string   `json:"owned_by"`
+	MagpieLabel   string   `json:"magpie_label"`
+	ContextLength int      `json:"context_length"`
+	MaxOutput     int      `json:"max_output_tokens"`
+	Modalities    []string `json:"modalities"`
+	ToolCall      bool     `json:"tool_call"`
 }
 
 // ---------- 具体接口 ----------
@@ -237,8 +242,8 @@ func (c *MagpieClient) Usage(ctx context.Context, period string) (*Usage, error)
 
 func (c *MagpieClient) Requests(ctx context.Context, limit int) ([]RequestRow, error) {
 	var resp struct {
-		Rows []RequestRow `json:"rows"`
-		Period string     `json:"period"`
+		Rows   []RequestRow `json:"rows"`
+		Period string       `json:"period"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/v1/magpie/usage/requests", &resp); err != nil {
 		return nil, err
@@ -326,6 +331,18 @@ func (c *MagpieClient) Ping(ctx context.Context) error {
 
 // authorize 给请求带上 magpie 的网关密钥（读不到就不带，退回回环免密）。
 func (c *MagpieClient) authorize(req *http.Request, cfg Config) {
+	// 明确抹掉可能被中间层注入的「转发」痕迹：magpie 的 local() 只要看到
+	// Forwarded / X-Forwarded-For / X-Real-IP / Cf-Connecting-IP / True-Client-IP /
+	// Tailscale-User-Login 里任意一个，就把请求当远端（internal/gateway/lan.go）。
+	// http.NewRequest 本身不会加这些头，这里清一遍是防 Transport、系统代理或
+	// 未来的中间件把它们带上。
+	for _, h := range []string{
+		"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+		"X-Real-IP", "Cf-Connecting-IP", "True-Client-IP", "Tailscale-User-Login",
+		"X-Magpie-Page-Port",
+	} {
+		req.Header.Del(h)
+	}
 	if key := magpieGatewayKey(cfg); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}

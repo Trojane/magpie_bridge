@@ -254,6 +254,8 @@ export interface Settings {
   magpieLogFile: string
   manageMagpie: boolean
   magpieUiMode: string
+  /** 手填的 magpie 网关密钥；magpie 跑在容器里时（宿主机看不到它的数据目录）才需要。 */
+  magpieGatewayKey: string
   backupDir: string
   extraDirs: { id: string; path: string; label?: string; addedAt: string }[]
   updateCheck: boolean

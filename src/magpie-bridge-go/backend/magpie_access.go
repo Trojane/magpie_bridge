@@ -33,11 +33,11 @@ const (
 
 // accessTailRow 只解析用得到的字段；magpie 的 usage.jsonl 字段很多，多余字段忽略。
 type accessTailRow struct {
-	T        string        `json:"t"`
+	T        string         `json:"t"`
 	ClientIP magpieClientIP `json:"client_ip"`
-	Agent    string        `json:"agent"`
-	Model    string        `json:"model"`
-	Status   int           `json:"status"`
+	Agent    string         `json:"agent"`
+	Model    string         `json:"model"`
+	Status   int            `json:"status"`
 }
 
 // magpieClientIP 兼容两种写法：新版 magpie 写成字符串 "127.0.0.1"，旧版/部分平台写成数组

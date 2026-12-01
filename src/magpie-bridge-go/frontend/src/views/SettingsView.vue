@@ -34,6 +34,7 @@ const form = reactive<Settings>({
   magpieLogFile: '',
   manageMagpie: true,
   magpieUiMode: 'full',
+  magpieGatewayKey: '',
   backupDir: '',
   extraDirs: [],
   updateCheck: true,
@@ -73,6 +74,7 @@ function snapshot(): string {
     magpieLogFile: form.magpieLogFile.trim(),
     manageMagpie: form.manageMagpie,
     magpieUiMode: form.magpieUiMode,
+    magpieGatewayKey: form.magpieGatewayKey.trim(),
     backupDir: form.backupDir.trim(),
     updateCheck: form.updateCheck,
     githubMirror: form.githubMirror.trim(),
@@ -113,6 +115,7 @@ function fill(s: Settings) {
   form.magpieLogFile = s.magpieLogFile || ''
   form.manageMagpie = !!s.manageMagpie
   form.magpieUiMode = s.magpieUiMode || 'full'
+  form.magpieGatewayKey = s.magpieGatewayKey || ''
   form.backupDir = s.backupDir || ''
   form.extraDirs = s.extraDirs || []
   form.updateCheck = !!s.updateCheck
@@ -231,6 +234,16 @@ onBeforeUnmount(() => {
             </a>
             <span v-else class="font-mono text-xs text-ink-faint">—</span>
           </div>
+          <label class="block">
+            <span class="block text-sm text-ink-soft dark:text-[#A6A6AD] mb-1.5">{{ t('settings_gateway_key') }}</span>
+            <input
+              v-model="form.magpieGatewayKey"
+              class="g-input font-mono text-xs"
+              :placeholder="t('settings_gateway_key_placeholder')"
+              autocomplete="off"
+              @change="onPendingChange" />
+            <p class="text-xs text-ink-faint dark:text-[#8A8A92] mt-1.5">{{ t('settings_gateway_key_hint') }}</p>
+          </label>
         </div>
       </section>
 

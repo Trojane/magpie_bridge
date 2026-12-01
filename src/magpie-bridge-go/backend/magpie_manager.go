@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -25,16 +24,16 @@ import (
 
 type MagpieStatus struct {
 	Running   bool       `json:"running"`
-	Managed   bool       `json:"managed"`   // 是否由控制台启动
-	Disabled  bool       `json:"disabled"`  // 用户点了「停用」：不使用任何版本
+	Managed   bool       `json:"managed"`  // 是否由控制台启动
+	Disabled  bool       `json:"disabled"` // 用户点了「停用」：不使用任何版本
 	PID       int        `json:"pid"`
 	Version   string     `json:"version"`
 	Serves    string     `json:"serves"`
 	Window    bool       `json:"window"`
 	Models    int        `json:"models"`
 	MCPHub    bool       `json:"mcpHub"`
-	Port      int        `json:"port"`      // magpie 网关端口
-	WebURL    string     `json:"webUrl"`    // magpie 自己的网页界面（控制台内嵌的子路径）
+	Port      int        `json:"port"`   // magpie 网关端口
+	WebURL    string     `json:"webUrl"` // magpie 自己的网页界面（控制台内嵌的子路径）
 	StartedAt *time.Time `json:"startedAt"`
 	UptimeSec int64      `json:"uptimeSec"`
 	Error     string     `json:"error,omitempty"`
@@ -43,13 +42,13 @@ type MagpieStatus struct {
 	// 进程确实活着，只是控制台读不到它的状态。
 	AuthError string `json:"authError,omitempty"`
 	// 控制台自身
-	ConsolePID      int     `json:"consolePid"`
-	ConsoleUptimeSec int64  `json:"consoleUptimeSec"`
-	ConsoleVersion  string  `json:"consoleVersion"`
-	CPUPercent      float64 `json:"cpuPercent"`
-	MemUsedMB       float64 `json:"memUsedMB"`
-	MemTotalMB      float64 `json:"memTotalMb"`
-	Hostname        string  `json:"hostname"`
+	ConsolePID       int     `json:"consolePid"`
+	ConsoleUptimeSec int64   `json:"consoleUptimeSec"`
+	ConsoleVersion   string  `json:"consoleVersion"`
+	CPUPercent       float64 `json:"cpuPercent"`
+	MemUsedMB        float64 `json:"memUsedMB"`
+	MemTotalMB       float64 `json:"memTotalMb"`
+	Hostname         string  `json:"hostname"`
 }
 
 type MagpieManager struct {
@@ -58,11 +57,11 @@ type MagpieManager struct {
 	mu     sync.Mutex
 	cmd    *exec.Cmd
 	// 由控制台启动时记下启动时间，用于算运行时长
-	startedAt time.Time
+	startedAt    time.Time
 	consoleStart time.Time
-	lastErr   string
-	subs      map[chan struct{}]struct{}
-	subsMu    sync.Mutex
+	lastErr      string
+	subs         map[chan struct{}]struct{}
+	subsMu       sync.Mutex
 }
 
 var magpieMgr *MagpieManager
@@ -233,7 +232,7 @@ func authStatusText(e *magpieHTTPError) string {
 	case http.StatusTooManyRequests:
 		why = "magpie 正在限流：连续失败鉴权太多。控制台会读 magpie 自己的网关密钥来认证，稍等片刻会自动恢复"
 	case http.StatusUnauthorized, http.StatusForbidden:
-		why = "magpie 拒绝了控制台的请求：没找到可用的网关密钥。确认「设置 › magpie 数据目录」指向 magpie 真正在用的目录（里面的 settings.json 有 lanKey）"
+		why = "magpie 拒绝了控制台的请求：需要一把可用的网关密钥。magpie 跑在容器里时，宿主机看不到它的数据目录，请在 magpie 网页「Gateway › Gateway keys」生成一把密钥，填到「设置 › magpie 网关密钥」；如果 magpie 直接跑在宿主机上，也可以把「设置 › magpie 数据目录」指到它真正在用的目录（里面的 settings.json 有 lanKey）"
 	default:
 		why = "magpie 拒绝了控制台的请求"
 	}
@@ -363,10 +362,8 @@ func (m *MagpieManager) Stop() error {
 	if cmd != nil && cmd.Process != nil {
 		pid := cmd.Process.Pid
 		logInfo("正在停止 magpie（pid %d）", pid)
-		if err := cmd.Process.Signal(os.Interrupt); err != nil {
-			if runtime.GOOS == "windows" {
-				_ = cmd.Process.Kill()
-			}
+		if err := interruptProcess(pid); err != nil {
+			_ = killProcess(pid)
 		}
 		done := make(chan struct{})
 		go func() {

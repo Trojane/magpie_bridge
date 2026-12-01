@@ -213,9 +213,9 @@ const logSnapshotMax = 500 * 1024
 func (s *server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.Get()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"content":   logs.snapshot(logSnapshotMax),
+		"content":    logs.snapshot(logSnapshotMax),
 		"consoleLog": filepath.Join(s.store.Dir(), "console.log"),
-		"magpieLog": cfg.MagpieLogFile,
+		"magpieLog":  cfg.MagpieLogFile,
 	})
 }
 
@@ -335,45 +335,49 @@ func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
 
 // PublicSettings 是能安全下发给前端的配置。
 type PublicSettings struct {
-	MagpiePort    int        `json:"magpiePort"`
-	MagpieBin     string     `json:"magpieBin"`
+	MagpiePort int    `json:"magpiePort"`
+	MagpieBin  string `json:"magpieBin"`
 	// MagpieDisabled 表示用户停用了 magpie（版本管理里的「停用」）：
 	// 不使用任何版本，也不会自动探测补上路径。
-	MagpieDisabled bool      `json:"magpieDisabled"`
-	MagpieDataDir string     `json:"magpieDataDir"`
-	MagpieLogFile string     `json:"magpieLogFile"`
-	ManageMagpie  bool       `json:"manageMagpie"`
-	MagpieUIMode  string     `json:"magpieUiMode"`
-	BackupDir     string     `json:"backupDir"`
-	ExtraDirs     []ExtraDir `json:"extraDirs"`
-	UpdateCheck   bool       `json:"updateCheck"`
-	GithubMirror  string     `json:"githubMirror"`
-	HttpProxy     string     `json:"httpProxy"`
-	MagpieProxy   string     `json:"magpieProxy"`
-	ConsoleVersion string    `json:"consoleVersion"`
-	DataDir       string     `json:"dataDir"`
-	MagpieWebURL  string     `json:"magpieWebUrl"`
+	MagpieDisabled bool   `json:"magpieDisabled"`
+	MagpieDataDir  string `json:"magpieDataDir"`
+	MagpieLogFile  string `json:"magpieLogFile"`
+	ManageMagpie   bool   `json:"manageMagpie"`
+	MagpieUIMode   string `json:"magpieUiMode"`
+	// MagpieGatewayKey 是手填的 magpie 网关密钥；只在 magpie 跑在容器/网桥后
+	// （控制台被当远端、回环免密不成立）时才需要。
+	MagpieGatewayKey string     `json:"magpieGatewayKey"`
+	BackupDir        string     `json:"backupDir"`
+	ExtraDirs        []ExtraDir `json:"extraDirs"`
+	UpdateCheck      bool       `json:"updateCheck"`
+	GithubMirror     string     `json:"githubMirror"`
+	HttpProxy        string     `json:"httpProxy"`
+	MagpieProxy      string     `json:"magpieProxy"`
+	ConsoleVersion   string     `json:"consoleVersion"`
+	DataDir          string     `json:"dataDir"`
+	MagpieWebURL     string     `json:"magpieWebUrl"`
 }
 
 func (s *server) publicSettings() PublicSettings {
 	cfg := s.store.Get()
 	return PublicSettings{
-		MagpiePort:     cfg.magpiePort(),
-		MagpieBin:      cfg.MagpieBin,
-		MagpieDisabled: cfg.MagpieDisabled,
-		MagpieDataDir:  cfg.MagpieDataDir,
-		MagpieLogFile:  cfg.MagpieLogFile,
-		ManageMagpie:   cfg.ManageMagpie,
-		MagpieUIMode:   cfg.magpieUIMode(),
-		BackupDir:      cfg.BackupDir,
-		ExtraDirs:      cfg.ExtraDirs,
-		UpdateCheck:    cfg.UpdateCheck,
-		GithubMirror:   cfg.GithubMirror,
-		HttpProxy:      cfg.HttpProxy,
-		MagpieProxy:    cfg.MagpieProxy,
-		ConsoleVersion: consoleVersion,
-		DataDir:        s.store.Dir(),
-		MagpieWebURL:   s.baseURL + magpieWebPath + "/",
+		MagpiePort:       cfg.magpiePort(),
+		MagpieBin:        cfg.MagpieBin,
+		MagpieDisabled:   cfg.MagpieDisabled,
+		MagpieDataDir:    cfg.MagpieDataDir,
+		MagpieLogFile:    cfg.MagpieLogFile,
+		ManageMagpie:     cfg.ManageMagpie,
+		MagpieUIMode:     cfg.magpieUIMode(),
+		MagpieGatewayKey: cfg.MagpieGatewayKey,
+		BackupDir:        cfg.BackupDir,
+		ExtraDirs:        cfg.ExtraDirs,
+		UpdateCheck:      cfg.UpdateCheck,
+		GithubMirror:     cfg.GithubMirror,
+		HttpProxy:        cfg.HttpProxy,
+		MagpieProxy:      cfg.MagpieProxy,
+		ConsoleVersion:   consoleVersion,
+		DataDir:          s.store.Dir(),
+		MagpieWebURL:     s.baseURL + magpieWebPath + "/",
 	}
 }
 
@@ -425,6 +429,7 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("magpie 代理：%w", err)
 		}
 		c.MagpieProxy = mproxy
+		c.MagpieGatewayKey = strings.TrimSpace(body.MagpieGatewayKey)
 		return nil
 	})
 	if err != nil {

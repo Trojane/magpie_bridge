@@ -99,14 +99,14 @@ magpie-bridge/
 │   │   │   ├── netclient.go          HTTP 客户端（鹊桥下载代理 / 加速源）
 │   │   │   ├── backup.go            备份、恢复（异步 + 进度 + 取消）、更新检查
 │   │   │   ├── magpie_ui_mode.go    magpie 网页界面形态（完整 / 网关 / 自动）
-│   │   │   ├── magpie_auth.go       magpie 网关密钥（读 lanKey / caller-keys.json）
+│   │   │   ├── magpie_auth.go       magpie 网关密钥（手填 / lanKey / caller-keys.json）
 │   │   │   ├── http_helpers.go      JSON / IP / 错误输出
 │   │   │   ├── static.go            嵌入资源与 SPA 兜底
 │   │   │   ├── config.go            配置读写
 │   │   │   ├── detect.go            自动探测 magpie 路径
 │   │   │   ├── sysinfo.go           CPU / 内存 / 进程启动时间
-│   │   │   ├── proc_unix.go         进程信号与可执行文件路径（Unix）
-│   │   │   ├── proc_windows.go      进程信号与可执行文件路径（Windows）
+│   │   │   ├── proc_unix.go         进程信号与可执行文件路径（Linux，正式构建走这里）
+│   │   │   ├── proc_windows.go      同上（只为本机开发编译保留）
 │   │   │   └── embed/               构建时拷入的前端产物
 │   │   └── frontend/                Vue 前端
 │   │       └── src/

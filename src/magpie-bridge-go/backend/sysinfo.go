@@ -15,15 +15,15 @@ import (
 // 拿不到的字段返回 -1，前端据此隐藏，而不是显示一个假的 0。
 
 type SysStats struct {
-	OS          string  `json:"os"`
-	Arch        string  `json:"arch"`
-	Hostname    string  `json:"hostname"`
-	CPUPercent  float64 `json:"cpuPercent"`  // -1 = 未知
-	MemUsedMB   float64 `json:"memUsedMB"`   // 控制台进程
-	MemTotalMB  float64 `json:"memTotalMB"`  // 机器内存
+	OS           string  `json:"os"`
+	Arch         string  `json:"arch"`
+	Hostname     string  `json:"hostname"`
+	CPUPercent   float64 `json:"cpuPercent"`   // -1 = 未知
+	MemUsedMB    float64 `json:"memUsedMB"`    // 控制台进程
+	MemTotalMB   float64 `json:"memTotalMB"`   // 机器内存
 	MemUsedSysMB float64 `json:"memUsedSysMB"` // 机器已用内存
-	LoadAvg     float64 `json:"loadAvg"`     // -1 = 未知
-	NumCPU      int     `json:"numCpu"`
+	LoadAvg      float64 `json:"loadAvg"`      // -1 = 未知
+	NumCPU       int     `json:"numCpu"`
 }
 
 type cpuSampler struct {

@@ -68,10 +68,8 @@ type VersionsPayload struct {
 	Error        string `json:"error,omitempty"`
 }
 
-// assetName 按当前平台挑官方资产名。参考 release 的命名：
-// magpie-cli-linux-amd64 / magpie-cli-linux-arm64 /
-// magpie-darwin-amd64 / magpie-darwin-arm64 /
-// magpie-windows-amd64.exe / magpie-windows-arm64.exe
+// assetName 返回官方 release 里的资产名。控制台只支持飞牛 OS（Linux），
+// 所以固定用 magpie-cli-linux-*。
 //
 // Linux 上必须用 magpie-cli-* 而不是 magpie-linux-*：后者是桌面版，链接了
 // WebKitGTK/GTK3（release 说明写着 needs GTK 3 and WebKitGTK 4.1），
@@ -79,21 +77,12 @@ type VersionsPayload struct {
 // libwebkit2gtk-4.1.so.0`。控制台只需要它跑 `magpie web`，CLI 版内置了同一套
 // 网页界面，体积还小 10MB。
 func assetName() string {
-	arch := runtime.GOARCH
-	switch runtime.GOOS {
-	case "windows":
-		return "magpie-windows-" + arch + ".exe"
-	case "darwin":
-		return "magpie-darwin-" + arch
-	default:
-		return "magpie-cli-linux-" + arch
-	}
+	return "magpie-cli-linux-" + runtime.GOARCH
 }
 
+// binaryFileName 是 magpie 可执行文件在版本目录里的名字。
+// 只支持飞牛 OS（Linux），所以固定是 magpie（不带 .exe）。
 func binaryFileName() string {
-	if runtime.GOOS == "windows" {
-		return "magpie.exe"
-	}
 	return "magpie"
 }
 

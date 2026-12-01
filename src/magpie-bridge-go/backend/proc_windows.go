@@ -2,6 +2,10 @@
 
 package main
 
+// 这个文件只为本机开发保留：控制台的目标平台是飞牛 OS（Linux），正式构建
+// 交叉编译到 linux/amd64，走 proc_unix.go。但开发机是 Windows，删掉它
+// `go build` 就跑不起来，所以留着，行为与 Unix 版对齐。
+
 import (
 	"os"
 	"os/exec"
@@ -35,10 +39,10 @@ func killProcess(pid int) error {
 const processQueryLimitedInformation = 0x1000
 
 var (
-	modkernel32                  = syscall.NewLazyDLL("kernel32.dll")
-	procOpenProcess              = modkernel32.NewProc("OpenProcess")
+	modkernel32                   = syscall.NewLazyDLL("kernel32.dll")
+	procOpenProcess               = modkernel32.NewProc("OpenProcess")
 	procQueryFullProcessImageName = modkernel32.NewProc("QueryFullProcessImageNameW")
-	procCloseHandle              = modkernel32.NewProc("CloseHandle")
+	procCloseHandle               = modkernel32.NewProc("CloseHandle")
 )
 
 // openProcess 用最小权限打开进程句柄，失败返回 0。

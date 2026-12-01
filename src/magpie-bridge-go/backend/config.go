@@ -56,15 +56,26 @@ type Config struct {
 	// 端口是「网关」端口（agents 连的那个 /v1/* 服务）。magpie 的网页界面是
 	// 另一个端口（见 magpieWebPort），控制台只把它反代到 /magpie/ 子路径，
 	// 不暴露给用户。
-	MagpiePort    int    `json:"magpiePort"` // 网关端口，默认 3425
-	MagpieKey     string `json:"magpieKey"`  // 自动生成：只作 magpie 网页的 MAGPIE_WEB_KEY，网关回环免密不需要它
-	MagpieBin     string `json:"magpieBin"`  // magpie 可执行文件路径
+	MagpiePort int    `json:"magpiePort"` // 网关端口，默认 3425
+	MagpieKey  string `json:"magpieKey"`  // 自动生成：只作 magpie 网页的 MAGPIE_WEB_KEY，网关回环免密不需要它
+	MagpieBin  string `json:"magpieBin"`  // magpie 可执行文件路径
 	// MagpieDisabled 表示用户点了「停用」：控制台不使用任何版本，
 	// 也不会在启动时自动探测补上 MagpieBin。
-	MagpieDisabled bool  `json:"magpieDisabled"`
-	MagpieDataDir string `json:"magpieDataDir"`
-	MagpieLogFile string `json:"magpieLogFile"`
-	ManageMagpie  bool   `json:"manageMagpie"`
+	MagpieDisabled bool   `json:"magpieDisabled"`
+	MagpieDataDir  string `json:"magpieDataDir"`
+	MagpieLogFile  string `json:"magpieLogFile"`
+	ManageMagpie   bool   `json:"manageMagpie"`
+
+	// MagpieGatewayKey 是用户手填的 magpie 网关密钥（Authorization: Bearer）。
+	//
+	// 平时用不着：控制台从回环连 magpie，回环免密。但飞牛 NAS 上 magpie 常跑在
+	// 容器里，容器看到的源地址是网桥而不是回环，magpie 就把控制台当远端，要求
+	// 带一个 enabled 的网关密钥，否则 401（文档 docs/reference.md 的 Docker 段）。
+	// 这种部署下宿主机往往看不到容器的数据目录，自动读 lanKey / caller-keys.json
+	// 都不成立，只能让用户从 magpie 网页「Gateway › Gateway keys」生成一把填进来。
+	//
+	// 留空表示不用密钥：仍然先试数据目录里的 lanKey、再试 caller-keys.json。
+	MagpieGatewayKey string `json:"magpieGatewayKey"`
 
 	// MagpieUIMode 决定 magpie 网页界面的形态（不是控制台自己的界面）：
 	//   "full"    完整模式，Agents / Library 全都在（默认）

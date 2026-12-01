@@ -255,6 +255,9 @@ const zh = {
   settings_magpie_ui_mode_full: '完整模式',
   settings_magpie_ui_mode_gateway: '网关模式',
   settings_magpie_ui_mode_auto: '自动（由 magpie 判断）',
+  settings_gateway_key: 'magpie 网关密钥',
+  settings_gateway_key_placeholder: '留空自动读取 magpie 数据目录里的密钥',
+  settings_gateway_key_hint: 'magpie 跑在容器里时必须填：在 magpie 网页「Gateway › Gateway keys」生成一把，粘到这里。直接跑在宿主机上可以留空。',
 
   settings_section_paths: '路径',
   settings_magpie_data_dir: 'magpie 数据目录',
@@ -592,6 +595,9 @@ const en: Record<string, string> = {
   settings_magpie_ui_mode_full: 'Full',
   settings_magpie_ui_mode_gateway: 'Gateway',
   settings_magpie_ui_mode_auto: 'Automatic (let magpie decide)',
+  settings_gateway_key: 'magpie gateway key',
+  settings_gateway_key_placeholder: 'Leave empty to read the key from magpie’s data directory',
+  settings_gateway_key_hint: 'Required when magpie runs in a container: make one in the magpie page under Gateway › Gateway keys and paste it here. Leave empty when magpie runs on this machine.',
 
   settings_section_paths: 'Paths',
   settings_magpie_data_dir: 'magpie data directory',
