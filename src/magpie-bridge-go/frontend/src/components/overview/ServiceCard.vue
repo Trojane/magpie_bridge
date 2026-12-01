@@ -97,11 +97,9 @@ const pidText = computed(() => {
   return p > 0 ? String(p) : '—'
 })
 
-// 外部启动的 magpie 不在控制台的进程表里，停不了也重启不了：
-// 这种情况不摆按钮，只说明原因，免得用户点了个必然失败的「重启」。
-// （注意「托管」现在按二进制路径判断：只要 magpie 是从控制台的 versions 目录里跑的，
-// 就算控制台自己启动的，升级前启动的老进程也能被认领。）
-const manageable = computed(() => !!props.status?.managed)
+// 鹊桥是 magpie 唯一的可视化管控入口，两者生命周期绑定：只要 magpie 在跑，
+// 概览页就摆出停止/重启——不再按「是不是我拉起的」区别对待。
+// （启动时控制台会自己拉起 magpie，见 backend/main.go；停控制台也会带走它。）
 
 // 用户点过「停用」：控制台不使用任何版本，启动按钮也点不动。
 const disabled = computed(() => props.status?.disabled === true)
@@ -167,20 +165,15 @@ const statusDot = computed(() => {
     <p v-if="status?.authError" class="text-[11px] text-warning-ink break-all mb-3">{{ status.authError }}</p>
 
     <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-faint mb-4">
-      <span v-if="status && status.running">
-        {{ status.managed ? t('overview_managed_by_console') : t('overview_managed_external') }}
-      </span>
       <span v-if="status?.models">{{ t('overview_models') }}: <span class="font-mono">{{ status.models }}</span></span>
       <span v-if="status?.hostname">{{ t('overview_hostname') }}: <span class="font-mono">{{ status.hostname }}</span></span>
     </div>
 
-    <!-- 操作按钮：未运行时只有「启动」；「重启」只对运行中、且由控制台托管的进程有意义。
-         启动仍占第一列，否则单个按钮会被拉长成整行。 -->
-    <div v-if="running && !manageable" class="mt-auto pt-1 text-[11px] text-ink-faint">
-      {{ t('overview_external_stop_hint') }}
-    </div>
-    <!-- 已停用：没有可用版本，别摆一个点了会报错的「启动」 -->
-    <div v-else-if="disabled && !running" class="mt-auto pt-1 text-[11px] text-ink-faint">
+    <!-- 操作按钮：未运行时只有「启动」；运行中给出「停止」「重启」。
+         生命周期绑定之后不再有「不由鹊桥启动」这种状态，所以按钮始终可用。
+         启动仍占第一列，否则单个按钮会被拉长成整行。
+         已停用：没有可用版本，别摆一个点了会报错的「启动」。 -->
+    <div v-if="disabled && !running" class="mt-auto pt-1 text-[11px] text-ink-faint">
       {{ t('overview_disabled_hint') }}
     </div>
     <div v-else class="grid grid-cols-2 gap-3 mt-auto">

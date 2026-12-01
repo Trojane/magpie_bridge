@@ -383,9 +383,12 @@ func (m *MagpieManager) Start() error {
 
 // Stop 停止 magpie。优先优雅信号，超时后强杀。
 //
-// 控制台升级/重启后，之前由它拉起的 magpie 已经不在 m.cmd 里了（子进程是
-// detach 的，故意不跟着控制台退出）。这时不能直接报「不是由控制台启动的」，
-// 要先按「可执行文件是不是在鹊桥的版本目录下」确认归属，再按 PID 发信号。
+// 鹊桥是 magpie 唯一的可视化管控入口，两者生命周期绑定：只要 magpie 在跑，
+// 不管它是不是这一次由 m.cmd 拉起的，都要能被停掉。
+//   - 有子进程句柄：直接按句柄发信号（能拿到真实退出状态）。
+//   - 没有句柄（控制台重启过、或 magpie 是升级前启动的）：先问 magpie 自己在跑
+//     哪个 PID，再按 PID 发信号。可执行文件在不在鹊桥的版本目录下只影响日志，
+//     不影响能不能停 —— 不然用户会遇到「界面明明在跑，却停不掉」。
 func (m *MagpieManager) Stop() error {
 	m.mu.Lock()
 	cmd := m.cmd
@@ -412,7 +415,7 @@ func (m *MagpieManager) Stop() error {
 		return nil
 	}
 
-	// 没有子进程句柄：问一下 magpie 自己在跑哪个 PID，再判断归属。
+	// 没有子进程句柄：问一下 magpie 自己在跑哪个 PID，再按 PID 停。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	st := m.Status(ctx)
 	cancel()
@@ -420,10 +423,11 @@ func (m *MagpieManager) Stop() error {
 		return errors.New("magpie 没有在运行")
 	}
 	if !m.ownsBinary(st.PID) {
-		return errors.New("magpie 不是由控制台启动的，请用系统方式停止（或关闭 magpie 窗口）")
+		logInfo("正在停止 magpie（pid %d，程序文件不在鹊桥的版本目录里：%s）", st.PID, procExePath(st.PID))
+	} else {
+		logInfo("正在停止 magpie（pid %d，由鹊桥安装的版本）", st.PID)
 	}
 	pid := st.PID
-	logInfo("正在停止 magpie（pid %d，由鹊桥安装的版本）", pid)
 	if err := interruptProcess(pid); err != nil {
 		logWarn("发送停止信号失败：%v，改为强制结束", err)
 		_ = killProcess(pid)
@@ -443,6 +447,17 @@ func (m *MagpieManager) Stop() error {
 	}
 	m.notify()
 	return nil
+}
+
+// alreadyRunning 快速判断 magpie 是否已经在跑（不等待）。
+//
+// 与 waitReady 的区别：waitReady 会一直轮询到就绪为止，没在跑时要等满超时；
+// 启动流程里「在跑就接管、没跑就自己拉起」需要的是立刻知道结果，所以单独一个
+// 短超时的探测。
+func (m *MagpieManager) alreadyRunning() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return m.client.Ping(ctx) == nil
 }
 
 // processAlive 判断 PID 是否还活着。

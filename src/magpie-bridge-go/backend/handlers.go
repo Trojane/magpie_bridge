@@ -345,7 +345,6 @@ type PublicSettings struct {
 	MagpieDisabled bool   `json:"magpieDisabled"`
 	MagpieDataDir  string `json:"magpieDataDir"`
 	MagpieLogFile  string `json:"magpieLogFile"`
-	ManageMagpie   bool   `json:"manageMagpie"`
 	MagpieUIMode   string `json:"magpieUiMode"`
 	// MagpieGatewayKey 是手填的 magpie 网关密钥；只在 magpie 跑在容器/网桥后
 	// （控制台被当远端、回环免密不成立）时才需要。
@@ -369,7 +368,6 @@ func (s *server) publicSettings() PublicSettings {
 		MagpieDisabled:   cfg.MagpieDisabled,
 		MagpieDataDir:    cfg.MagpieDataDir,
 		MagpieLogFile:    cfg.MagpieLogFile,
-		ManageMagpie:     cfg.ManageMagpie,
 		MagpieUIMode:     cfg.magpieUIMode(),
 		MagpieGatewayKey: cfg.MagpieGatewayKey,
 		BackupDir:        cfg.BackupDir,
@@ -408,7 +406,6 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		}
 		c.MagpieDataDir = expandPath(body.MagpieDataDir)
 		c.MagpieLogFile = expandPath(body.MagpieLogFile)
-		c.ManageMagpie = body.ManageMagpie
 		switch body.MagpieUIMode {
 		case uiModeFull, uiModeGateway, uiModeAuto:
 			c.MagpieUIMode = body.MagpieUIMode

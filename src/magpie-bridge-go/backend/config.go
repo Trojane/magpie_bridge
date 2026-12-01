@@ -64,7 +64,6 @@ type Config struct {
 	MagpieDisabled bool   `json:"magpieDisabled"`
 	MagpieDataDir  string `json:"magpieDataDir"`
 	MagpieLogFile  string `json:"magpieLogFile"`
-	ManageMagpie   bool   `json:"manageMagpie"`
 
 	// MagpieGatewayKey 是用户手填的 magpie 网关密钥（Authorization: Bearer）。
 	//
@@ -188,7 +187,6 @@ func defaultConfig() *Config {
 	cfg := &Config{
 		ConfigVersion: configVersion,
 		MagpiePort:    defaultMagpiePort,
-		ManageMagpie:  true,
 		UpdateCheck:   true,
 	}
 	cfg.applyDefaults()

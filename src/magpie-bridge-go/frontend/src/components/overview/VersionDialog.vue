@@ -42,7 +42,6 @@ const loading = ref(false)
 const loadError = ref('')
 const busyVersion = ref('')
 const install = ref<InstallStatus | null>(null)
-const needRestart = ref(false)
 
 const confirmDelete = ref('')
 const confirmVisible = ref(false)
@@ -134,21 +133,9 @@ async function cancelInstall() {
 
 async function activate(version: string) {
   try {
-    const res = await api.activateVersion(version)
+    await api.activateVersion(version)
     toast.show(t('version_activate_done', { version }), 'success')
-    needRestart.value = res.needRestart
     await load(true)
-    emit('changed')
-  } catch (e) {
-    toast.show((e as Error).message || t('common_op_failed'), 'error')
-  }
-}
-
-async function restartNow() {
-  try {
-    await api.restartMagpie()
-    needRestart.value = false
-    toast.show(t('overview_restarted'), 'success')
     emit('changed')
   } catch (e) {
     toast.show((e as Error).message || t('common_op_failed'), 'error')
@@ -279,7 +266,6 @@ watch(
       stopPolling()
       return
     }
-    needRestart.value = false
     void load().then(async () => {
       if (props.initialInstall) {
         void installVersion(props.initialInstall)
@@ -360,16 +346,6 @@ onBeforeUnmount(stopPolling)
           </div>
         </div>
 
-        <!-- magpie 不是控制台启动的时候，控制台没有权限重启它，按钮点了只会报错 -->
-        <p v-if="needRestart && data?.managed" class="mt-4 shrink-0 text-xs rounded-lg bg-warning/10 text-warning-ink px-3 py-2 flex items-center gap-2">
-          <span class="flex-1">{{ t('version_need_restart') }}</span>
-          <button class="font-medium underline" @click="restartNow">{{ t('version_restart_now') }}</button>
-        </p>
-        <p v-else-if="needRestart" class="mt-4 shrink-0 text-xs rounded-lg bg-warning/10 text-warning-ink px-3 py-2">
-          {{ t('version_need_restart') }}
-        </p>
-
-        <p v-if="data && !data.managed" class="mt-3 shrink-0 text-[11px] text-ink-faint">{{ t('version_unmanaged_hint') }}</p>
         <!-- 当前选中的二进制跑不起来（0.1.2 之前在 Linux 上装成了桌面版，缺 WebKitGTK） -->
         <p v-if="data?.activeBroken" class="mt-3 shrink-0 text-xs rounded-lg bg-danger/10 text-danger-ink px-3 py-2">
           {{ t('version_active_broken') }}

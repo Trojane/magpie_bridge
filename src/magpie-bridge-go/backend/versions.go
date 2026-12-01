@@ -685,21 +685,20 @@ func (s *server) handleVersionActivate(w http.ResponseWriter, r *http.Request) {
 	st := s.mgr.Status(ctx)
 
 	// 「切换并启动」：正在跑就重启换成新二进制，没在跑就直接启动。
+	// 鹊桥与 magpie 生命周期绑定，所以不管这个进程是不是本次拉起的，都由鹊桥换掉。
 	go func() {
-		if st.Running && st.Managed {
-			if oldBin != p {
-				if err := s.mgr.Restart(); err != nil {
-					logError("切换版本后重启 magpie 失败：%v", err)
-					return
-				}
-			}
-		} else if !st.Running {
-			if err := s.mgr.Start(); err != nil {
-				logError("切换版本后启动 magpie 失败：%v", err)
+		if st.Running {
+			if oldBin == p {
+				// 同一个二进制已经在跑，不用动它。
+				s.applyUIMode()
 				return
 			}
-		} else {
-			// 在跑但归别人管（系统启动的）：不擅自动它，让用户自己重启。
+			if err := s.mgr.Restart(); err != nil {
+				logError("切换版本后重启 magpie 失败：%v", err)
+				return
+			}
+		} else if err := s.mgr.Start(); err != nil {
+			logError("切换版本后启动 magpie 失败：%v", err)
 			return
 		}
 		if s.mgr.waitReady(90 * time.Second) {
@@ -707,9 +706,8 @@ func (s *server) handleVersionActivate(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"version":     ver,
-		"needRestart": st.Running && !st.Managed,
+		"ok":      true,
+		"version": ver,
 	})
 }
 

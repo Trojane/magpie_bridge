@@ -32,7 +32,6 @@ const form = reactive<Settings>({
   magpieDisabled: false,
   magpieDataDir: '',
   magpieLogFile: '',
-  manageMagpie: true,
   magpieUiMode: 'full',
   magpieGatewayKey: '',
   backupDir: '',
@@ -77,7 +76,6 @@ function snapshot(): string {
     magpieBin: form.magpieBin.trim(),
     magpieDataDir: form.magpieDataDir.trim(),
     magpieLogFile: form.magpieLogFile.trim(),
-    manageMagpie: form.manageMagpie,
     magpieUiMode: form.magpieUiMode,
     magpieGatewayKey: form.magpieGatewayKey.trim(),
     backupDir: form.backupDir.trim(),
@@ -118,7 +116,6 @@ function fill(s: Settings) {
   form.magpieBin = s.magpieBin || ''
   form.magpieDataDir = s.magpieDataDir || ''
   form.magpieLogFile = s.magpieLogFile || ''
-  form.manageMagpie = !!s.manageMagpie
   form.magpieUiMode = s.magpieUiMode || 'full'
   form.magpieGatewayKey = s.magpieGatewayKey || ''
   form.backupDir = s.backupDir || ''
@@ -311,22 +308,6 @@ onBeforeUnmount(() => {
           {{ t('settings_section_process') }}
         </h2>
         <div class="flex flex-col gap-4">
-          <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0">
-              <div class="text-sm text-ink dark:text-white">{{ t('settings_manage_magpie') }}</div>
-              <p class="text-xs text-ink-faint dark:text-[#8A8A92] mt-1">{{ t('settings_manage_magpie_hint') }}</p>
-            </div>
-            <label class="relative inline-flex items-center cursor-pointer flex-shrink-0">
-              <input
-                v-model="form.manageMagpie"
-                type="checkbox"
-                class="sr-only peer"
-                @change="saveNow(t('settings_restart_hint'))" />
-              <span class="w-11 h-6 bg-[#E8E8EC] dark:bg-[#2A2A32] rounded-full peer peer-checked:bg-brand transition-colors"></span>
-              <span class="absolute left-0.5 top-0.5 w-5 h-5 bg-white rounded-full transition-transform peer-checked:translate-x-5"></span>
-            </label>
-          </div>
-
           <label class="block">
             <span class="block text-sm text-ink-soft dark:text-[#A6A6AD] mb-1.5">{{ t('settings_magpie_ui_mode') }}</span>
             <select v-model="form.magpieUiMode" class="g-input" @change="onPendingChange">

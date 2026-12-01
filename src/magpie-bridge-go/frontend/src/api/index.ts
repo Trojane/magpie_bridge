@@ -252,7 +252,6 @@ export interface Settings {
   magpieDisabled: boolean
   magpieDataDir: string
   magpieLogFile: string
-  manageMagpie: boolean
   magpieUiMode: string
   /** 手填的 magpie 网关密钥；magpie 跑在容器里时（宿主机看不到它的数据目录）才需要。 */
   magpieGatewayKey: string
@@ -336,7 +335,7 @@ export const api = {
   installStatus: () => request<InstallStatus>('GET', 'api/versions/install/status'),
   cancelInstall: () => request<{ ok: boolean; version: string }>('POST', 'api/versions/install/cancel'),
   activateVersion: (version: string) =>
-    request<{ ok: boolean; version: string; needRestart: boolean }>('POST', 'api/versions/activate', { version }),
+    request<{ ok: boolean; version: string }>('POST', 'api/versions/activate', { version }),
   disableVersion: (version: string) =>
     request<{ ok: boolean; disabled: boolean }>('POST', 'api/versions/disable', { version }),
   deleteVersion: (version: string) =>
