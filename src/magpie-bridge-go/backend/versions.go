@@ -58,7 +58,9 @@ type VersionsPayload struct {
 	Latest         string          `json:"latest"`
 	Running        bool            `json:"running"`
 	Managed        bool            `json:"managed"`
-	Platform       string          `json:"platform"`
+	// Disabled 表示用户点过「停用」：记录里还留着版本路径，但不使用它。
+	Disabled bool   `json:"disabled"`
+	Platform string `json:"platform"`
 	// ActiveBroken 表示当前选中的那个版本在本机跑不起来（0.1.2 之前在
 	// Linux 上装的是桌面版，缺 WebKitGTK 库）。只有在 magpie 没运行时才探测，
 	// 否则没必要为一个正在正常工作的进程多跑一次。
@@ -259,6 +261,7 @@ func (s *server) handleVersions(w http.ResponseWriter, r *http.Request) {
 		Latest:         "",
 		Running:        st.Running,
 		Managed:        st.Managed,
+		Disabled:       st.Disabled,
 		Platform:       runtime.GOOS + "/" + runtime.GOARCH,
 		Error:          errMsg,
 	}
@@ -267,8 +270,8 @@ func (s *server) handleVersions(w http.ResponseWriter, r *http.Request) {
 	}
 	// magpie 没在跑时顺手试跑一下当前选中的二进制：如果是「装了但起不来」
 	// （典型是 0.1.2 之前 Linux 上错装的桌面版），前端就能直接提示原因，
-	// 而不是让用户对着一句「未运行」猜。
-	if !st.Running {
+	// 而不是让用户对着一句「未运行」猜。停用状态不探测——那不是坏了，是用户的选择。
+	if !st.Running && !payload.Disabled {
 		cfg := s.store.Get()
 		if bin := cfg.MagpieBin; bin != "" {
 			if fi, err := os.Stat(bin); err == nil && !fi.IsDir() {
@@ -615,7 +618,44 @@ func (s *server) fetchChecksum(ctx context.Context, cfg Config, ver, asset strin
 	return "", false, lastErr
 }
 
-// ---------- 切换与删除 ----------
+// ---------- 切换、停用与删除 ----------
+
+// handleVersionDisable 停用当前版本：停掉 magpie，并且不再使用这个版本。
+//
+// 用户的语义是「停用就是不使用了」：进程要停，但**不自动切到别的版本**——
+// 换版本必须是用户自己点「切换并启动」。所以这里只把 MagpieDisabled 打开，
+// MagpieBin 保留着，界面上还能看出停用的是哪个版本。
+func (s *server) handleVersionDisable(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Version string `json:"version"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式不正确")
+		return
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(body.Version), "v")
+	if ver != "" {
+		cfg := s.store.Get()
+		if same, _ := filepath.Abs(s.versionPath(ver)); cfg.MagpieBin != "" && same != cfg.MagpieBin {
+			writeErr(w, http.StatusBadRequest, "只能停用当前正在使用的版本")
+			return
+		}
+	}
+	if _, err := s.store.Update(func(c *Config) error {
+		c.MagpieDisabled = true
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存失败："+err.Error())
+		return
+	}
+	if err := s.mgr.Stop(); err != nil {
+		// 没在运行也算停用成功，只是没东西可停。
+		logInfo("停用版本时 magpie 未在运行：%v", err)
+	}
+	logInfo("已停用 magpie 版本 %s", firstNonEmpty(ver, "（当前版本）"))
+	s.mgr.notify()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "disabled": true})
+}
 
 func (s *server) handleVersionActivate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -632,15 +672,18 @@ func (s *server) handleVersionActivate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	oldBin := s.store.Get().MagpieBin
+	cfg := s.store.Get()
+	oldBin := cfg.MagpieBin
 	// 切换前先确认这个二进制在本机能跑：不能跑就别切，否则用户会以为切换成功，
 	// 实际 magpie 再也起不来（0.1.1 之前 Linux 上装的桌面版就是这样）。
-	if out, err := probeBinaryEnv(p, magpieEnv(s.store.Get())); err != nil {
+	if out, err := probeBinaryEnv(p, magpieEnv(cfg)); err != nil {
 		writeErr(w, http.StatusBadRequest, "这个版本无法在当前系统运行："+out)
 		return
 	}
 	if _, err := s.store.Update(func(c *Config) error {
 		c.MagpieBin = p
+		// 切换即重新启用：用户点这个按钮就是要用它。
+		c.MagpieDisabled = false
 		return nil
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存失败："+err.Error())
@@ -651,23 +694,33 @@ func (s *server) handleVersionActivate(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	st := s.mgr.Status(ctx)
-	needRestart := st.Running
-	if st.Running && st.Managed && oldBin != p {
-		go func() {
-			if err := s.mgr.Restart(); err != nil {
-				logError("切换版本后重启 magpie 失败：%v", err)
+
+	// 「切换并启动」：正在跑就重启换成新二进制，没在跑就直接启动。
+	go func() {
+		if st.Running && st.Managed {
+			if oldBin != p {
+				if err := s.mgr.Restart(); err != nil {
+					logError("切换版本后重启 magpie 失败：%v", err)
+					return
+				}
+			}
+		} else if !st.Running {
+			if err := s.mgr.Start(); err != nil {
+				logError("切换版本后启动 magpie 失败：%v", err)
 				return
 			}
-			if s.mgr.waitReady(90 * time.Second) {
-				s.applyUIMode()
-			}
-		}()
-		needRestart = false
-	}
+		} else {
+			// 在跑但归别人管（系统启动的）：不擅自动它，让用户自己重启。
+			return
+		}
+		if s.mgr.waitReady(90 * time.Second) {
+			s.applyUIMode()
+		}
+	}()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"version":     ver,
-		"needRestart": needRestart,
+		"needRestart": st.Running && !st.Managed,
 	})
 }
 
@@ -679,13 +732,23 @@ func (s *server) handleVersionDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.store.Get()
 	dir := filepath.Join(s.versionsDir(), ver)
-	if same, _ := filepath.Abs(s.versionPath(ver)); same == cfg.MagpieBin {
-		writeErr(w, http.StatusBadRequest, "当前正在使用这个版本，先切换到别的版本再删除")
+	// 正在用的版本不能直接删：先停用（停用会停掉进程），再删。
+	// 删除本身**不自动切换**到别的版本 —— 换版本必须是用户主动点「切换并启动」。
+	if same, _ := filepath.Abs(s.versionPath(ver)); cfg.MagpieBin != "" && same == cfg.MagpieBin && !cfg.MagpieDisabled {
+		writeErr(w, http.StatusBadRequest, "当前正在使用这个版本，先停用它再删除")
 		return
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		writeErr(w, http.StatusInternalServerError, "删除失败："+err.Error())
 		return
+	}
+	// 删掉的正好是记录里的那个版本，就把记录也清掉，免得界面一直显示一个不存在的版本。
+	if same, _ := filepath.Abs(s.versionPath(ver)); cfg.MagpieBin != "" && same == cfg.MagpieBin {
+		_, _ = s.store.Update(func(c *Config) error {
+			c.MagpieBin = ""
+			c.MagpieDisabled = false
+			return nil
+		})
 	}
 	logInfo("已删除 magpie 版本 %s", ver)
 	remoteCache = nil

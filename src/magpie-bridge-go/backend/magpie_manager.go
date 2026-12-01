@@ -26,6 +26,7 @@ import (
 type MagpieStatus struct {
 	Running   bool       `json:"running"`
 	Managed   bool       `json:"managed"`   // 是否由控制台启动
+	Disabled  bool       `json:"disabled"`  // 用户点了「停用」：不使用任何版本
 	PID       int        `json:"pid"`
 	Version   string     `json:"version"`
 	Serves    string     `json:"serves"`
@@ -102,11 +103,13 @@ func (m *MagpieManager) subscribe() (chan struct{}, func()) {
 func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
 	cfg := m.store.Get()
 	m.mu.Lock()
-	managed := m.cmd != nil && m.cmd.Process != nil
+	cmd := m.cmd
 	m.mu.Unlock()
+	managed := cmd != nil && cmd.Process != nil
 	st := MagpieStatus{
 		Port:             cfg.magpiePort(),
 		Managed:          managed,
+		Disabled:         cfg.MagpieDisabled,
 		ConsolePID:       os.Getpid(),
 		ConsoleUptimeSec: int64(time.Since(m.consoleStart).Seconds()),
 		ConsoleVersion:   consoleVersion,
@@ -126,6 +129,12 @@ func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
 		st.Window = info.Window
 		st.Models = info.Models
 		st.MCPHub = info.MCPHub
+		// 控制台升级重启后，之前它拉起的 magpie 已经不在 m.cmd 里了。
+		// 这时按「可执行文件在不在鹊桥的版本目录下」判断归属，避免把一个
+		// 本来归自己管的进程显示成「由系统启动」，连停止按钮都不给。
+		if !st.Managed {
+			st.Managed = m.ownsBinary(info.PID)
+		}
 		if t := procStartTime(info.PID); !t.IsZero() {
 			up := time.Since(t)
 			st.StartedAt = &t
@@ -161,6 +170,9 @@ func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
 			if st.Version == "" {
 				st.Version = version
 			}
+			if !st.Managed {
+				st.Managed = m.ownsBinary(pid)
+			}
 			if !started.IsZero() {
 				up := time.Since(started)
 				st.StartedAt = &started
@@ -181,6 +193,28 @@ func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
 	m.lastErr = st.Error
 	m.mu.Unlock()
 	return st
+}
+
+// ownsBinary 判断这个 PID 跑的可执行文件是不是控制台自己下载的版本。
+//
+// 只看路径：控制台把每个版本放在 <数据目录>/magpie/versions/<版本>/magpie，
+// 落在这个目录下的进程一定是控制台（哪怕是升级前的旧控制台）拉起的，
+// 也就该归控制台管。升级后 m.cmd 是空的，没有这条判断就只能提示
+// 「magpie 不是由控制台启动的」，用户明明是从鹊桥里装的版本却停不掉。
+func (m *MagpieManager) ownsBinary(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	exe := procExePath(pid)
+	if exe == "" {
+		return false
+	}
+	root := filepath.Clean(filepath.Join(m.store.Dir(), "magpie", "versions"))
+	rel, err := filepath.Rel(root, filepath.Clean(exe))
+	if err != nil {
+		return false
+	}
+	return rel != "." && !strings.HasPrefix(rel, "..")
 }
 
 // isAuthStatus 判断这个状态码是不是「magpie 在跑、但不让控制台读」。
@@ -251,6 +285,9 @@ func (m *MagpieManager) Start() error {
 
 	cfg := m.store.Get()
 	bin := cfg.MagpieBin
+	if cfg.MagpieDisabled {
+		return errors.New("magpie 已被停用：请先在「版本管理」里切换并启动一个版本")
+	}
 	if bin == "" {
 		return errMagpieNotFound
 	}
@@ -314,34 +351,77 @@ func (m *MagpieManager) Start() error {
 }
 
 // Stop 停止 magpie。优先优雅信号，超时后强杀。
+//
+// 控制台升级/重启后，之前由它拉起的 magpie 已经不在 m.cmd 里了（子进程是
+// detach 的，故意不跟着控制台退出）。这时不能直接报「不是由控制台启动的」，
+// 要先按「可执行文件是不是在鹊桥的版本目录下」确认归属，再按 PID 发信号。
 func (m *MagpieManager) Stop() error {
 	m.mu.Lock()
 	cmd := m.cmd
 	m.mu.Unlock()
 
-	if cmd == nil || cmd.Process == nil {
-		// 不是控制台启动的：只能提示用户手动处理，或按 PID 发信号。
-		return errors.New("magpie 不是由控制台启动的，请用系统方式停止（或关闭 magpie 窗口）")
-	}
-	logInfo("正在停止 magpie（pid %d）", cmd.Process.Pid)
-	if err := cmd.Process.Signal(os.Interrupt); err != nil {
-		if runtime.GOOS == "windows" {
+	if cmd != nil && cmd.Process != nil {
+		pid := cmd.Process.Pid
+		logInfo("正在停止 magpie（pid %d）", pid)
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			if runtime.GOOS == "windows" {
+				_ = cmd.Process.Kill()
+			}
+		}
+		done := make(chan struct{})
+		go func() {
+			cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(8 * time.Second):
+			logWarn("magpie 未在 8 秒内退出，强制结束")
 			_ = cmd.Process.Kill()
 		}
+		m.notify()
+		return nil
 	}
-	done := make(chan struct{})
-	go func() {
-		cmd.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(8 * time.Second):
-		logWarn("magpie 未在 8 秒内退出，强制结束")
-		_ = cmd.Process.Kill()
+
+	// 没有子进程句柄：问一下 magpie 自己在跑哪个 PID，再判断归属。
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	st := m.Status(ctx)
+	cancel()
+	if !st.Running || st.PID <= 0 {
+		return errors.New("magpie 没有在运行")
+	}
+	if !m.ownsBinary(st.PID) {
+		return errors.New("magpie 不是由控制台启动的，请用系统方式停止（或关闭 magpie 窗口）")
+	}
+	pid := st.PID
+	logInfo("正在停止 magpie（pid %d，由鹊桥安装的版本）", pid)
+	if err := interruptProcess(pid); err != nil {
+		logWarn("发送停止信号失败：%v，改为强制结束", err)
+		_ = killProcess(pid)
+	}
+	// 等它真的退出：magpie 收到 SIGINT 要收尾（写 gateway.json、关监听）。
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if !processAlive(pid) {
+			m.notify()
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	logWarn("magpie 未在 8 秒内退出，强制结束")
+	if err := killProcess(pid); err != nil {
+		return fmt.Errorf("结束 magpie 失败：%w", err)
 	}
 	m.notify()
 	return nil
+}
+
+// processAlive 判断 PID 是否还活着。
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	return procAlive(pid)
 }
 
 func (m *MagpieManager) Restart() error {

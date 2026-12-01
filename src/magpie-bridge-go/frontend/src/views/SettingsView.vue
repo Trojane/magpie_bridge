@@ -29,6 +29,7 @@ const CUSTOM = '__custom__'
 const form = reactive<Settings>({
   magpiePort: 3425,
   magpieBin: '',
+  magpieDisabled: false,
   magpieDataDir: '',
   magpieLogFile: '',
   manageMagpie: true,

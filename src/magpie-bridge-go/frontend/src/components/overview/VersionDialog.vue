@@ -47,6 +47,9 @@ const needRestart = ref(false)
 const confirmDelete = ref('')
 const confirmVisible = ref(false)
 
+const confirmDisable = ref('')
+const disableConfirmVisible = ref(false)
+
 let pollTimer: number | null = null
 
 function stopPolling() {
@@ -155,6 +158,27 @@ async function restartNow() {
 function askDelete(version: string) {
   confirmDelete.value = version
   confirmVisible.value = true
+}
+
+// 停用：停掉 magpie 进程，并且不再使用这个版本。
+// 不会自动切到别的版本 —— 用户明确要求「只有点击切换并启动才可以切换版本」。
+function askDisable(version: string) {
+  confirmDisable.value = version
+  disableConfirmVisible.value = true
+}
+
+async function disableVersion() {
+  const version = confirmDisable.value
+  try {
+    await api.disableVersion(version)
+    disableConfirmVisible.value = false
+    confirmDisable.value = ''
+    toast.show(t('version_disable_done', { version }), 'success')
+    await load(true)
+    emit('changed')
+  } catch (e) {
+    toast.show((e as Error).message || t('common_op_failed'), 'error')
+  }
 }
 
 async function removeVersion() {
@@ -365,7 +389,11 @@ onBeforeUnmount(stopPolling)
               >
                 <span class="font-mono text-sm font-semibold">{{ v.version }}</span>
                 <span
-                  v-if="v.active"
+                  v-if="v.active && data?.disabled"
+                  class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-black/[0.06] dark:bg-white/[0.1] text-ink-soft"
+                >{{ t('version_disabled_badge') }}</span>
+                <span
+                  v-else-if="v.active"
                   class="px-1.5 py-0.5 rounded text-[11px] font-medium bg-brand/10 text-brand"
                 >{{ t('version_active') }}</span>
                 <span
@@ -403,8 +431,16 @@ onBeforeUnmount(stopPolling)
                       :disabled="!!busyVersion"
                       @click="activate(v.version)"
                     >{{ t('version_use') }}</button>
+                    <!-- 当前在用的版本：只能停用（停进程 + 不再使用），不能直接删 -->
                     <button
-                      v-if="v.installed && !v.active"
+                      v-if="v.active && !data?.disabled"
+                      class="g-btn-ghost !h-8 !px-3 !text-xs"
+                      :disabled="!!busyVersion"
+                      @click="askDisable(v.version)"
+                    >{{ t('version_disable') }}</button>
+                    <!-- 停用之后这个版本可以删了；点「使用」会重新启用并启动 -->
+                    <button
+                      v-if="v.installed && (!v.active || data?.disabled)"
                       class="g-btn-ghost !h-8 !px-3 !text-xs text-danger-ink"
                       :disabled="!!busyVersion"
                       @click="askDelete(v.version)"
@@ -427,5 +463,14 @@ onBeforeUnmount(stopPolling)
     danger
     @confirm="removeVersion"
     @cancel="confirmVisible = false"
+  />
+
+  <ConfirmDialog
+    v-model:visible="disableConfirmVisible"
+    :title="t('version_disable')"
+    :message="t('version_disable_confirm', { version: confirmDisable })"
+    :confirm-text="t('version_disable')"
+    @confirm="disableVersion"
+    @cancel="disableConfirmVisible = false"
   />
 </template>

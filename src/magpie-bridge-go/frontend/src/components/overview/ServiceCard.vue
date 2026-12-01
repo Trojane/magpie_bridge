@@ -99,12 +99,18 @@ const pidText = computed(() => {
 
 // 外部启动的 magpie 不在控制台的进程表里，停不了也重启不了：
 // 这种情况不摆按钮，只说明原因，免得用户点了个必然失败的「重启」。
+// （注意「托管」现在按二进制路径判断：只要 magpie 是从控制台的 versions 目录里跑的，
+// 就算控制台自己启动的，升级前启动的老进程也能被认领。）
 const manageable = computed(() => !!props.status?.managed)
+
+// 用户点过「停用」：控制台不使用任何版本，启动按钮也点不动。
+const disabled = computed(() => props.status?.disabled === true)
 
 const statusLabel = computed(() => {
   if (!props.status) return t('common_loading')
   if (props.status.authError) return t('overview_running_limited')
   if (props.status.running) return t('overview_running')
+  if (disabled.value) return t('overview_disabled')
   return t('overview_stopped')
 })
 const statusDot = computed(() => {
@@ -172,6 +178,10 @@ const statusDot = computed(() => {
          启动仍占第一列，否则单个按钮会被拉长成整行。 -->
     <div v-if="running && !manageable" class="mt-auto pt-1 text-[11px] text-ink-faint">
       {{ t('overview_external_stop_hint') }}
+    </div>
+    <!-- 已停用：没有可用版本，别摆一个点了会报错的「启动」 -->
+    <div v-else-if="disabled && !running" class="mt-auto pt-1 text-[11px] text-ink-faint">
+      {{ t('overview_disabled_hint') }}
     </div>
     <div v-else class="grid grid-cols-2 gap-3 mt-auto">
       <button

@@ -85,6 +85,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /api/versions/install/cancel", s.handleVersionInstallCancel)
 	mux.HandleFunc("GET /api/versions/install/status", s.handleVersionInstallStatus)
 	mux.HandleFunc("POST /api/versions/activate", s.handleVersionActivate)
+	mux.HandleFunc("POST /api/versions/disable", s.handleVersionDisable)
 	mux.HandleFunc("DELETE /api/versions/{version}", s.handleVersionDelete)
 
 	// ---- magpie 自己的网页界面（挂在 <base>/magpie/） ----

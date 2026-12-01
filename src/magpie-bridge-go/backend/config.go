@@ -59,6 +59,9 @@ type Config struct {
 	MagpiePort    int    `json:"magpiePort"` // 网关端口，默认 3425
 	MagpieKey     string `json:"magpieKey"`  // 自动生成：只作 magpie 网页的 MAGPIE_WEB_KEY，网关回环免密不需要它
 	MagpieBin     string `json:"magpieBin"`  // magpie 可执行文件路径
+	// MagpieDisabled 表示用户点了「停用」：控制台不使用任何版本，
+	// 也不会在启动时自动探测补上 MagpieBin。
+	MagpieDisabled bool  `json:"magpieDisabled"`
 	MagpieDataDir string `json:"magpieDataDir"`
 	MagpieLogFile string `json:"magpieLogFile"`
 	ManageMagpie  bool   `json:"manageMagpie"`
@@ -276,7 +279,7 @@ func (c *Config) applyDefaults() {
 		// 打开 magpie 网页时不用再让用户去别处复制密钥。网关本身在回环上是免密的。
 		c.MagpieKey = randomHex(20)
 	}
-	if c.MagpieBin == "" {
+	if c.MagpieBin == "" && !c.MagpieDisabled {
 		c.MagpieBin = detectMagpieBin()
 	}
 	if c.MagpieDataDir == "" {

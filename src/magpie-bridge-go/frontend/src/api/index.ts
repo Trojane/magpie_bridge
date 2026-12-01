@@ -63,6 +63,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export interface MagpieStatus {
   running: boolean
   managed: boolean
+  /** 用户点了「停用」：不使用任何版本。 */
+  disabled: boolean
   pid: number
   version: string
   serves: string
@@ -207,6 +209,7 @@ export interface VersionsPayload {
   latest: string
   running: boolean
   managed: boolean
+  disabled: boolean
   platform: string
   activeBroken: boolean
   error?: string
@@ -245,6 +248,8 @@ export interface OverviewPayload {
 export interface Settings {
   magpiePort: number
   magpieBin: string
+  /** 用户停用了 magpie：不使用任何版本，启动按钮也点不动。 */
+  magpieDisabled: boolean
   magpieDataDir: string
   magpieLogFile: string
   manageMagpie: boolean
@@ -326,6 +331,8 @@ export const api = {
   cancelInstall: () => request<{ ok: boolean; version: string }>('POST', 'api/versions/install/cancel'),
   activateVersion: (version: string) =>
     request<{ ok: boolean; version: string; needRestart: boolean }>('POST', 'api/versions/activate', { version }),
+  disableVersion: (version: string) =>
+    request<{ ok: boolean; disabled: boolean }>('POST', 'api/versions/disable', { version }),
   deleteVersion: (version: string) =>
     request<{ ok: boolean }>('DELETE', `api/versions/${encodeURIComponent(version)}`),
 

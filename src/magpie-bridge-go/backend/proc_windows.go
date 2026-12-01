@@ -3,8 +3,10 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
+	"unsafe"
 )
 
 // setSysProcAttr 在 Windows 上把子进程放到新的进程组，控制台的 Ctrl+C 不会传给它。
@@ -13,4 +15,79 @@ func setSysProcAttr(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
+}
+
+// interruptProcess 在 Windows 上没有 SIGINT 可用，只能直接结束进程。
+// magpie 在 Windows 上是桌面程序，被结束时会自己把 gateway.json 之类的状态落盘。
+func interruptProcess(pid int) error {
+	return killProcess(pid)
+}
+
+// killProcess 强杀指定 PID。
+func killProcess(pid int) error {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return p.Kill()
+}
+
+const processQueryLimitedInformation = 0x1000
+
+var (
+	modkernel32                  = syscall.NewLazyDLL("kernel32.dll")
+	procOpenProcess              = modkernel32.NewProc("OpenProcess")
+	procQueryFullProcessImageName = modkernel32.NewProc("QueryFullProcessImageNameW")
+	procCloseHandle              = modkernel32.NewProc("CloseHandle")
+)
+
+// openProcess 用最小权限打开进程句柄，失败返回 0。
+func openProcess(pid int) uintptr {
+	h, _, _ := procOpenProcess.Call(
+		uintptr(processQueryLimitedInformation),
+		0,
+		uintptr(uint32(pid)),
+	)
+	return h
+}
+
+// procExePath 返回进程的可执行文件完整路径，读不到返回空串。
+//
+// 用途同 Unix 版：控制台重启后要靠「可执行文件在不在鹊桥的版本目录下」
+// 判断这个 magpie 该不该归自己管。
+func procExePath(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	h := openProcess(pid)
+	if h == 0 {
+		return ""
+	}
+	defer procCloseHandle.Call(h)
+
+	buf := make([]uint16, syscall.MAX_LONG_PATH)
+	size := uint32(len(buf))
+	r, _, _ := procQueryFullProcessImageName.Call(
+		h,
+		0,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&size)),
+	)
+	if r == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:size])
+}
+
+// procAlive 判断 PID 是否还存在。
+func procAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	h := openProcess(pid)
+	if h == 0 {
+		return false
+	}
+	procCloseHandle.Call(h)
+	return true
 }

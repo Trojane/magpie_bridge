@@ -337,6 +337,9 @@ func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
 type PublicSettings struct {
 	MagpiePort    int        `json:"magpiePort"`
 	MagpieBin     string     `json:"magpieBin"`
+	// MagpieDisabled 表示用户停用了 magpie（版本管理里的「停用」）：
+	// 不使用任何版本，也不会自动探测补上路径。
+	MagpieDisabled bool      `json:"magpieDisabled"`
 	MagpieDataDir string     `json:"magpieDataDir"`
 	MagpieLogFile string     `json:"magpieLogFile"`
 	ManageMagpie  bool       `json:"manageMagpie"`
@@ -357,6 +360,7 @@ func (s *server) publicSettings() PublicSettings {
 	return PublicSettings{
 		MagpiePort:     cfg.magpiePort(),
 		MagpieBin:      cfg.MagpieBin,
+		MagpieDisabled: cfg.MagpieDisabled,
 		MagpieDataDir:  cfg.MagpieDataDir,
 		MagpieLogFile:  cfg.MagpieLogFile,
 		ManageMagpie:   cfg.ManageMagpie,
@@ -391,6 +395,10 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	_, err := s.store.Update(func(c *Config) error {
 		c.MagpiePort = body.MagpiePort
 		c.MagpieBin = expandPath(body.MagpieBin)
+		// 设置页保存时如果带了路径，就认为用户明确要用这个版本：顺手解除停用。
+		if c.MagpieBin != "" {
+			c.MagpieDisabled = false
+		}
 		c.MagpieDataDir = expandPath(body.MagpieDataDir)
 		c.MagpieLogFile = expandPath(body.MagpieLogFile)
 		c.ManageMagpie = body.ManageMagpie
