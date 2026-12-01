@@ -7,10 +7,12 @@ import { useDialogA11y } from '@/composables/useDialogA11y'
 import { formatBytes, formatDateTime } from '@/utils/format'
 import { api, type BackupFile, type BackupStatus } from '@/api'
 import DialogCloseButton from '@/components/DialogCloseButton.vue'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 
-// 恢复和备份一样在服务端异步执行：先写一份「恢复前快照」，再解包覆盖。
-// 弹窗只负责选文件、看进度、取消。
-const props = defineProps<{ visible: boolean; backups: BackupFile[] }>()
+// 恢复和备份一样在服务端异步执行，这里只是观察者：选文件、看进度、取消。
+// 备份列表由本弹窗自己拉取（/api/backups 只返回鹊桥自己写的 magpie 备份），
+// 目录页不展示列表 —— 目录页只负责「有哪些目录」，备份的增删恢复都收进弹窗。
+const props = defineProps<{ visible: boolean }>()
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
   (e: 'done'): void
@@ -21,14 +23,21 @@ const toast = useToastStore()
 
 const panel = ref<HTMLElement | null>(null)
 const open = computed(() => props.visible)
+const deleteOpen = ref(false)
+const deleting = ref(false)
+const deleteTarget = ref<BackupFile | null>(null)
 
 function close() {
   emit('update:visible', false)
+}
+function closeDelete() {
+  deleteOpen.value = false
 }
 
 useBodyScrollLock(open)
 useDialogA11y(open, panel, { onClose: close })
 
+const backups = ref<BackupFile[]>([])
 const selected = ref('')
 const status = ref<BackupStatus | null>(null)
 const starting = ref(false)
@@ -80,6 +89,19 @@ const progressText = computed(() => {
   return t('directory_backup_progress', { files: s.files, size })
 })
 
+async function loadBackups() {
+  try {
+    const res = await api.backups()
+    backups.value = res.data ?? []
+  } catch {
+    // 列表读不到时保持空列表，用户关掉重开即可；不要弹一堆错。
+    backups.value = []
+  }
+  if (!backups.value.some((b) => b.name === selected.value)) {
+    selected.value = backups.value[0]?.name || ''
+  }
+}
+
 async function poll() {
   try {
     const st = await api.backupStatus()
@@ -108,7 +130,9 @@ async function sync() {
   syncing.value = true
   try {
     const st = await api.backupStatus()
-    status.value = st
+    // 同 BackupDialog：只接管正在跑的任务。旧结果不能让弹窗一打开就变成
+    // 「已结束」，否则没法再发起一次恢复。
+    status.value = st.running ? st : null
     if (st.running) startPolling()
   } catch {
     /* 没有任务时忽略 */
@@ -121,6 +145,7 @@ async function start() {
   if (starting.value || running.value || !selected.value) return
   starting.value = true
   lastError.value = ''
+  status.value = null
   try {
     await api.restoreBackup(selected.value)
     await poll()
@@ -147,6 +172,28 @@ async function cancel() {
   }
 }
 
+function askDelete(b: BackupFile) {
+  deleteTarget.value = b
+  deleteOpen.value = true
+}
+
+async function confirmDelete() {
+  const b = deleteTarget.value
+  if (!b) return
+  deleting.value = true
+  try {
+    await api.deleteBackup(b.name)
+    toast.show(t('directory_backup_deleted'), 'success')
+    deleteOpen.value = false
+    deleteTarget.value = null
+    await loadBackups()
+  } catch (e) {
+    toast.show((e as Error).message || t('common_op_failed'), 'error')
+  } finally {
+    deleting.value = false
+  }
+}
+
 watch(
   () => props.visible,
   (v) => {
@@ -156,10 +203,8 @@ watch(
     }
     lastError.value = ''
     status.value = null
-    // 列表按时间倒序，默认选最新的一份
-    if (!selected.value || !props.backups.some((b) => b.name === selected.value)) {
-      selected.value = props.backups[0]?.name || ''
-    }
+    selected.value = ''
+    void loadBackups()
     void sync()
   }
 )
@@ -176,7 +221,7 @@ onBeforeUnmount(stopPolling)
       <div class="g-modal-mask" aria-hidden="true"></div>
       <div
         ref="panel"
-        class="relative w-full max-w-sm bg-white dark:bg-[#16161B] border border-line dark:border-[#2A2A32] rounded-xl shadow-card p-6 outline-none"
+        class="relative w-full max-w-lg bg-white dark:bg-[#16161B] border border-line dark:border-[#2A2A32] rounded-xl shadow-card p-6 outline-none"
         role="dialog"
         aria-modal="true"
         tabindex="-1">
@@ -226,14 +271,39 @@ onBeforeUnmount(stopPolling)
         <!-- 未开始：选一份备份 -->
         <template v-else>
           <p class="text-xs text-ink-soft mt-2 leading-5">{{ t('directory_restore_desc') }}</p>
-          <label v-if="backups.length" class="block mt-4">
-            <select v-model="selected" class="g-input w-full text-xs font-mono">
-              <option v-for="b in backups" :key="b.name" :value="b.name">
-                {{ b.name }} · {{ formatBytes(b.sizeBytes) }} · {{ formatDateTime(b.createdAt) }}
-              </option>
-            </select>
-          </label>
-          <p v-else class="text-xs text-ink-faint mt-4">{{ t('directory_restore_empty') }}</p>
+
+          <p v-if="!backups.length" class="text-xs text-ink-faint py-6 text-center">
+            {{ t('directory_restore_empty') }}
+          </p>
+
+          <div
+            v-else
+            class="mt-3 border border-line dark:border-[#2A2A32] rounded-lg divide-y divide-line dark:divide-[#2A2A32] max-h-64 overflow-auto">
+            <label
+              v-for="b in backups"
+              :key="b.name"
+              class="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors">
+              <input
+                v-model="selected"
+                type="radio"
+                name="magpie-restore"
+                :value="b.name"
+                class="accent-brand flex-shrink-0" />
+              <div class="flex-1 min-w-0">
+                <div class="text-sm font-mono text-ink dark:text-[#EDEDF0] truncate" :title="b.name">{{ b.name }}</div>
+                <div class="text-xs text-ink-faint">
+                  {{ formatDateTime(b.createdAt) }} · {{ formatBytes(b.sizeBytes) }}
+                </div>
+              </div>
+              <button
+                type="button"
+                class="g-btn-danger h-7 px-2 text-[11px] shrink-0"
+                @click.prevent.stop="askDelete(b)">
+                {{ t('common_delete') }}
+              </button>
+            </label>
+          </div>
+
           <p v-if="lastError" class="text-xs rounded-lg bg-danger/10 text-danger-ink px-3 py-2 mt-3 break-all">
             {{ lastError }}
           </p>
@@ -255,4 +325,14 @@ onBeforeUnmount(stopPolling)
       </div>
     </div>
   </Teleport>
+
+  <ConfirmDialog
+    v-model:visible="deleteOpen"
+    :title="t('common_delete')"
+    :message="t('directory_backup_delete_confirm')"
+    :confirm-text="t('common_delete')"
+    danger
+    :confirm-loading="deleting"
+    @confirm="confirmDelete"
+    @cancel="closeDelete" />
 </template>

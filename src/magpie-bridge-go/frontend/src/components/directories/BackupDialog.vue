@@ -99,7 +99,9 @@ async function sync() {
   syncing.value = true
   try {
     const st = await api.backupStatus()
-    status.value = st
+    // 只有正在跑的任务才接管界面。已经结束的旧任务不能让弹窗一打开就是
+    // 「上次的结果」，否则「开始备份」按钮永远不出现，用户点第二次也无法再备份。
+    status.value = st.running ? st : null
     if (st.running) startPolling()
   } catch {
     /* 没有任务时忽略 */
@@ -112,6 +114,7 @@ async function start() {
   if (starting.value || running.value) return
   starting.value = true
   lastError.value = ''
+  status.value = null
   try {
     await api.createBackup()
     await poll()

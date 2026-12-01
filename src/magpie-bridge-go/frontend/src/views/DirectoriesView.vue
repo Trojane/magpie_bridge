@@ -2,9 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { useToastStore } from '@/stores/toast'
-import { formatBytes, formatDateTime } from '@/utils/format'
+import { formatBytes } from '@/utils/format'
 import { icons } from '@/utils/icons'
-import { api, type BackupFile, type BackupStatus, type DirEntry } from '@/api'
+import { api, type BackupStatus, type DirEntry } from '@/api'
 import PageHeader from '@/components/PageHeader.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DialogCloseButton from '@/components/DialogCloseButton.vue'
@@ -23,10 +23,7 @@ const { t } = useI18n()
 const toast = useToastStore()
 
 const dirs = ref<DirEntry[]>([])
-const backups = ref<BackupFile[]>([])
-const backupDir = ref('')
 const loading = ref(true)
-const deletingBackup = ref<string | null>(null)
 
 // 备份/恢复都在服务端异步跑，页头只关心「有没有在跑」来显示小转圈。
 const backupJob = ref<BackupStatus | null>(null)
@@ -52,21 +49,17 @@ const removeOpen = ref(false)
 const removeBusy = ref(false)
 
 // ---------- 删除备份 ----------
-const deleteBackupTarget = ref<BackupFile | null>(null)
-const deleteBackupOpen = ref(false)
 
 const mainDir = computed(() => dirs.value.find((d) => d.kind === 'magpie-data') || null)
 const backupEntry = computed(() => dirs.value.find((d) => d.kind === 'backup') || null)
 const extraDirs = computed(() => dirs.value.filter((d) => d.kind === 'extra'))
-const backupPath = computed(() => backupEntry.value?.path || backupDir.value)
+const backupPath = computed(() => backupEntry.value?.path || '')
 
 async function load() {
   loading.value = true
   try {
-    const [d, b] = await Promise.all([api.directories(), api.backups()])
+    const d = await api.directories()
     dirs.value = d.data ?? []
-    backups.value = b.data ?? []
-    backupDir.value = b.dir || ''
   } catch (e) {
     toast.show((e as Error).message || t('common_network_error'), 'error')
   } finally {
@@ -173,38 +166,10 @@ async function confirmRemove() {
 }
 
 // ---------- 备份/恢复 ----------
-function openRestore() {
-  if (!backups.value.length) {
-    toast.show(t('directory_restore_empty'), 'info')
-    return
-  }
-  restoreVisible.value = true
-}
-
+// 列表在 RestoreDialog 里自己拉取，这里只负责打开弹窗与在任务结束后刷新目录信息。
 async function afterJob() {
   await refreshJob()
   await load()
-}
-
-function askDeleteBackup(b: BackupFile) {
-  deleteBackupTarget.value = b
-  deleteBackupOpen.value = true
-}
-
-async function confirmDeleteBackup() {
-  const b = deleteBackupTarget.value
-  if (!b) return
-  deletingBackup.value = b.name
-  try {
-    await api.deleteBackup(b.name)
-    deleteBackupOpen.value = false
-    deleteBackupTarget.value = null
-    await load()
-  } catch (e) {
-    toast.show((e as Error).message || t('common_op_failed'), 'error')
-  } finally {
-    deletingBackup.value = null
-  }
 }
 
 let jobTimer: number | undefined
@@ -236,7 +201,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="px-4 sm:px-8 pt-3 sm:pt-4 pb-8 sm:pb-12 max-w-6xl mx-auto">
     <PageHeader :title="t('nav_directory')" :icon="icons.folder" sticky>
-      <button class="g-btn-danger h-8 px-3 text-xs flex-shrink-0" @click="openRestore">
+      <button class="g-btn-danger h-8 px-3 text-xs flex-shrink-0" @click="restoreVisible = true">
         {{ t('directory_restore') }}
       </button>
       <!-- 备份进行中也保持可点：点开就是进度视图，只是加个小转圈 -->
@@ -282,7 +247,7 @@ onBeforeUnmount(() => {
           <span class="font-mono text-sm text-ink dark:text-white break-all mt-1.5">{{ backupPath }}</span>
         </div>
         <p class="text-[11px] text-ink-faint mt-2">
-          {{ backups.length ? t('directory_entries', { n: backups.length }) : t('directory_no_backups') }}
+          {{ t('directory_backup_hint') }}
         </p>
         <div class="flex flex-wrap items-center gap-2 mt-auto pt-3 border-t border-line dark:border-[#2A2A32]">
           <button class="g-btn-secondary h-8 px-3 text-xs" @click="openDir(backupPath)">
@@ -332,38 +297,8 @@ onBeforeUnmount(() => {
       </article>
     </div>
 
-    <!-- 备份列表 -->
-    <section class="g-card p-5 mt-4">
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 class="font-display text-base font-semibold text-ink dark:text-white">{{ t('directory_backup') }}</h2>
-        <span class="text-[11px] text-ink-faint font-mono truncate" :title="backupPath">
-          {{ t('directory_backup_dir_label') }}: {{ backupPath || '—' }}
-        </span>
-      </div>
-
-      <p v-if="!backups.length" class="text-xs text-ink-faint py-6 text-center">{{ t('directory_no_backups') }}</p>
-
-      <ul v-else class="mt-3 flex flex-col divide-y divide-line dark:divide-[#2A2A32]">
-        <li v-for="b in backups" :key="b.name" class="py-2.5 first:pt-0 flex items-center gap-3">
-          <div class="min-w-0 flex-1">
-            <p class="font-mono text-xs text-ink dark:text-white truncate" :title="b.name">{{ b.name }}</p>
-            <p class="text-[11px] text-ink-faint mt-0.5">
-              <span class="font-mono">{{ formatBytes(b.sizeBytes) }}</span>
-              · <span class="font-mono">{{ formatDateTime(b.createdAt) }}</span>
-            </p>
-          </div>
-          <button
-            class="g-btn-danger h-7 px-2 text-[11px] shrink-0"
-            :disabled="deletingBackup === b.name || backupRunning"
-            @click="askDeleteBackup(b)">
-            {{ t('common_delete') }}
-          </button>
-        </li>
-      </ul>
-    </section>
-
     <BackupDialog v-model:visible="backupVisible" @done="afterJob" />
-    <RestoreDialog v-model:visible="restoreVisible" :backups="backups" @done="afterJob" />
+    <RestoreDialog v-model:visible="restoreVisible" @done="afterJob" />
 
     <!-- 添加目录 -->
     <Teleport to="body">
@@ -412,15 +347,5 @@ onBeforeUnmount(() => {
       :confirm-loading="removeBusy"
       @confirm="confirmRemove"
       @cancel="removeOpen = false" />
-
-    <ConfirmDialog
-      v-model:visible="deleteBackupOpen"
-      :title="t('common_delete')"
-      :message="t('directory_backup_delete_confirm')"
-      :confirm-text="t('common_delete')"
-      danger
-      :confirm-loading="!!deletingBackup"
-      @confirm="confirmDeleteBackup"
-      @cancel="deleteBackupOpen = false" />
   </div>
 </template>

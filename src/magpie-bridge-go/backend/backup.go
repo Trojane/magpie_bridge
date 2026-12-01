@@ -27,6 +27,62 @@ type BackupFile struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// 备份文件名前缀。只有这两个前缀的文件才是鹊桥自己写出来的备份 ——
+// 备份目录常常是用户自己选的公共目录（比如 /vol1/1000/workspace），
+// 里面可能还放着别的应用（OpenCode 控制台等）的备份，不能一起列出来，
+// 更不能让用户把它们当成 magpie 的数据恢复进来。
+const (
+	backupPrefix  = "magpie-backup-"
+	restorePrefix = "before-restore-"
+)
+
+func isMagpieBackupName(name string) bool {
+	if !strings.HasSuffix(name, ".tar.gz") {
+		return false
+	}
+	return strings.HasPrefix(name, backupPrefix) || strings.HasPrefix(name, restorePrefix)
+}
+
+// uniqueBackupName 在 dir 里找一个不冲突的文件名。
+// 备份名精确到秒，连续点两次「备份」会落在同一秒；不避开就会把上一份覆盖掉。
+func uniqueBackupName(dir, name string) string {
+	if _, err := os.Stat(filepath.Join(dir, name)); os.IsNotExist(err) {
+		return name
+	}
+	base := strings.TrimSuffix(name, ".tar.gz")
+	for i := 2; i < 1000; i++ {
+		cand := fmt.Sprintf("%s-%d.tar.gz", base, i)
+		if _, err := os.Stat(filepath.Join(dir, cand)); os.IsNotExist(err) {
+			return cand
+		}
+	}
+	return fmt.Sprintf("%s-%d.tar.gz", base, time.Now().UnixNano())
+}
+
+// hasBackupContent 判断数据目录里有没有真的可备份的文件。
+// magpie 没装或从没启动过时，数据目录要么不存在，要么是个空壳；
+// 这时打出来的 tar.gz 只有几十字节，恢复它反而会把现有数据清掉。
+func hasBackupContent(dir string) bool {
+	found := false
+	_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
+		if info.IsDir() {
+			if skipBackupDir(info.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info.Mode().IsRegular() {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
 func (s *server) handleBackups(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.Get()
 	// 备份目录是控制台自己推导出来的，第一次打开目录页时顺手建好，
@@ -57,7 +113,7 @@ func listBackups(dir string) ([]BackupFile, error) {
 	}
 	out := []BackupFile{}
 	for _, e := range ents {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tar.gz") {
+		if e.IsDir() || !isMagpieBackupName(e.Name()) {
 			continue
 		}
 		fi, err := e.Info()
@@ -188,12 +244,16 @@ func (s *server) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "magpie 数据目录不存在："+cfg.MagpieDataDir)
 		return
 	}
+	if !hasBackupContent(cfg.MagpieDataDir) {
+		writeErr(w, http.StatusBadRequest, "magpie 的数据目录还是空的（"+cfg.MagpieDataDir+"），没有可备份的内容。先安装并启动 magpie，等它写入配置后再备份。")
+		return
+	}
 	if err := os.MkdirAll(cfg.BackupDir, 0o755); err != nil {
 		writeErr(w, http.StatusInternalServerError, "无法创建备份目录："+err.Error())
 		return
 	}
 
-	name := "magpie-backup-" + time.Now().Format("20060102-150405") + ".tar.gz"
+	name := uniqueBackupName(cfg.BackupDir, backupPrefix+time.Now().Format("20060102-150405")+".tar.gz")
 
 	j := s.backup
 	j.mu.Lock()
@@ -257,8 +317,8 @@ func (s *server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "请求格式不正确")
 		return
 	}
-	if body.Name == "" || strings.ContainsAny(body.Name, `/\`) || strings.Contains(body.Name, "..") {
-		writeErr(w, http.StatusBadRequest, "备份文件名不合法")
+	if body.Name == "" || strings.ContainsAny(body.Name, `/\`) || strings.Contains(body.Name, "..") || !isMagpieBackupName(body.Name) {
+		writeErr(w, http.StatusBadRequest, "备份文件名不合法：只接受鹊桥生成的 magpie-backup-*.tar.gz 与 before-restore-*.tar.gz")
 		return
 	}
 	cfg := s.store.Get()
@@ -306,7 +366,7 @@ func (s *server) runRestore(ctx context.Context, cfg Config, name, archive strin
 	// 恢复前先给当前数据做一份「恢复前快照」，避免误操作不可逆。
 	// 快照本身也是一次完整备份，进度照样要报，否则用户会以为卡住了。
 	if err := os.MkdirAll(cfg.BackupDir, 0o755); err == nil {
-		pre := filepath.Join(cfg.BackupDir, "before-restore-"+time.Now().Format("20060102-150405")+".tar.gz")
+		pre := filepath.Join(cfg.BackupDir, uniqueBackupName(cfg.BackupDir, restorePrefix+time.Now().Format("20060102-150405")+".tar.gz"))
 		s.setBackupPhase("writing", "")
 		if _, err := writeTarGzCtx(ctx, cfg.MagpieDataDir, pre, func(written int64, files int) {
 			s.backup.mu.Lock()
@@ -472,7 +532,7 @@ func writeTarGzCtx(ctx context.Context, srcDir, dst string, progress func(writte
 
 func (s *server) handleBackupDelete(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+	if name == "" || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") || !isMagpieBackupName(name) {
 		writeErr(w, http.StatusBadRequest, "备份文件名不合法")
 		return
 	}
