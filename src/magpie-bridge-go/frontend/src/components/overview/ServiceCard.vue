@@ -97,9 +97,10 @@ const pidText = computed(() => {
   return p > 0 ? String(p) : '—'
 })
 
-// 鹊桥是 magpie 唯一的可视化管控入口，两者生命周期绑定：只要 magpie 在跑，
-// 概览页就摆出停止/重启——不再按「是不是我拉起的」区别对待。
-// （启动时控制台会自己拉起 magpie，见 backend/main.go；停控制台也会带走它。）
+// 鹊桥只管自己拉起的 magpie：判定依据是进程可执行文件的路径（落在
+// <数据目录>/magpie/versions/ 下才算）。用户手动起的、系统服务起的 magpie
+// 归它们自己管——鹊桥不越权去停或换，只提示一句。
+const manageable = computed(() => !!props.status?.managed)
 
 // 用户点过「停用」：控制台不使用任何版本，启动按钮也点不动。
 const disabled = computed(() => props.status?.disabled === true)
@@ -167,14 +168,18 @@ const statusDot = computed(() => {
     <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-faint mb-4">
       <span v-if="status?.models">{{ t('overview_models') }}: <span class="font-mono">{{ status.models }}</span></span>
       <span v-if="status?.hostname">{{ t('overview_hostname') }}: <span class="font-mono">{{ status.hostname }}</span></span>
+      <span v-if="running">{{ manageable ? t('overview_managed_by_console') : t('overview_managed_external') }}</span>
     </div>
 
-    <!-- 操作按钮：未运行时只有「启动」；运行中给出「停止」「重启」。
-         生命周期绑定之后不再有「不由鹊桥启动」这种状态，所以按钮始终可用。
+    <!-- 操作按钮：未运行时只有「启动」；运行中且归鹊桥管才给「停止」「重启」。
+         不由鹊桥启动的 magpie 只显示一句说明——那不是鹊桥的资产，停了等于越权。
          启动仍占第一列，否则单个按钮会被拉长成整行。
          已停用：没有可用版本，别摆一个点了会报错的「启动」。 -->
     <div v-if="disabled && !running" class="mt-auto pt-1 text-[11px] text-ink-faint">
       {{ t('overview_disabled_hint') }}
+    </div>
+    <div v-else-if="running && !manageable" class="mt-auto pt-1 text-[11px] text-ink-faint">
+      {{ t('overview_external_stop_hint') }}
     </div>
     <div v-else class="grid grid-cols-2 gap-3 mt-auto">
       <button

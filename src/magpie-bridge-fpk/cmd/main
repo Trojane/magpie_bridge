@@ -162,11 +162,10 @@ start() {
 }
 
 stop() {
-  # 鹊桥是 magpie 唯一的可视化管控入口，两者生命周期绑定：停鹊桥就停 magpie。
-  # 控制台自己收到 SIGTERM 时也会优雅地停 magpie（见 backend/main.go），这里再
-  # 兜一次底——控制台可能已经崩了、没机会执行收尾。
+  # 只停控制台，不动 magpie：magpie 在给 agents 提供网关，停一下应用不该把它断掉。
+  # 真要连 magpie 一起收掉的是卸载（uninstall_callback 会额外调 stop-magpie），
+  # 而且只收「可执行文件落在鹊桥版本目录下」的那些进程。
   kill_pid_file
-  stop_managed_magpie
   exit 0
 }
 

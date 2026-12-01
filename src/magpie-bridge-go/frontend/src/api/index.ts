@@ -335,7 +335,7 @@ export const api = {
   installStatus: () => request<InstallStatus>('GET', 'api/versions/install/status'),
   cancelInstall: () => request<{ ok: boolean; version: string }>('POST', 'api/versions/install/cancel'),
   activateVersion: (version: string) =>
-    request<{ ok: boolean; version: string }>('POST', 'api/versions/activate', { version }),
+    request<{ ok: boolean; version: string; needRestart: boolean }>('POST', 'api/versions/activate', { version }),
   disableVersion: (version: string) =>
     request<{ ok: boolean; disabled: boolean }>('POST', 'api/versions/disable', { version }),
   deleteVersion: (version: string) =>

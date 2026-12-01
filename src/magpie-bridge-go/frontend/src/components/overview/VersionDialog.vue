@@ -42,6 +42,7 @@ const loading = ref(false)
 const loadError = ref('')
 const busyVersion = ref('')
 const install = ref<InstallStatus | null>(null)
+const needRestart = ref(false)
 
 const confirmDelete = ref('')
 const confirmVisible = ref(false)
@@ -133,9 +134,21 @@ async function cancelInstall() {
 
 async function activate(version: string) {
   try {
-    await api.activateVersion(version)
+    const res = await api.activateVersion(version)
     toast.show(t('version_activate_done', { version }), 'success')
+    needRestart.value = res.needRestart
     await load(true)
+    emit('changed')
+  } catch (e) {
+    toast.show((e as Error).message || t('common_op_failed'), 'error')
+  }
+}
+
+async function restartNow() {
+  try {
+    await api.restartMagpie()
+    needRestart.value = false
+    toast.show(t('overview_restarted'), 'success')
     emit('changed')
   } catch (e) {
     toast.show((e as Error).message || t('common_op_failed'), 'error')
@@ -345,6 +358,15 @@ onBeforeUnmount(stopPolling)
             <div class="h-full bg-brand transition-all duration-300" :style="{ width: progressPct + '%' }"></div>
           </div>
         </div>
+
+        <!-- 不是鹊桥启动的 magpie：切换版本后得用户自己重启，鹊桥不去动它 -->
+        <p v-if="needRestart && data?.managed" class="mt-4 shrink-0 text-xs rounded-lg bg-warning/10 text-warning-ink px-3 py-2 flex items-center gap-2">
+          <span class="flex-1">{{ t('version_need_restart') }}</span>
+          <button class="font-medium underline" @click="restartNow">{{ t('version_restart_now') }}</button>
+        </p>
+        <p v-else-if="needRestart" class="mt-4 shrink-0 text-xs rounded-lg bg-warning/10 text-warning-ink px-3 py-2">
+          {{ t('version_unmanaged_hint') }}
+        </p>
 
         <!-- 当前选中的二进制跑不起来（0.1.2 之前在 Linux 上装成了桌面版，缺 WebKitGTK） -->
         <p v-if="data?.activeBroken" class="mt-3 shrink-0 text-xs rounded-lg bg-danger/10 text-danger-ink px-3 py-2">

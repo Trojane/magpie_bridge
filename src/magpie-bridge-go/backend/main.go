@@ -93,13 +93,13 @@ func main() {
 	}
 	logInfo("已监听 http://%s%s", listenAddr, base)
 
-	// 鹊桥是 magpie 唯一的可视化管控入口，两者生命周期绑定：鹊桥在，magpie 就在；
-	// 鹊桥停，magpie 也停。所以启动时如果 magpie 没在跑，就自动把它拉起来——
-	// 用户不需要去命令行或别处启停 magpie（那两条路只留给排障和高级用法）。
+	// 鹊桥不自动拉起 magpie：只管控「由鹊桥在自己的版本目录下启动」的那一个。
+	// 用户手动起的、系统服务起的 magpie 归它们自己管，鹊桥不越权去停或换。
 	go func() {
 		// 先清残留：卸载时选了「删除全部数据」、旧版本又没停 magpie，就会留下
 		// 一个「程序文件已删、进程还在占端口」的孤儿。不清掉的话，重装后界面
 		// 显示一个重启不了的「运行中」，点启动还会撞端口。
+		// 只清可执行文件落在鹊桥版本目录下的进程，别人的 magpie 不动。
 		srv.mgr.reapOrphan()
 
 		// 已经在跑（控制台自己重启的常见情形）：补一次密钥与界面形态。
@@ -108,31 +108,6 @@ func main() {
 				logWarn("写入 magpie 网关密钥失败：%v", err)
 			}
 			srv.applyUIMode()
-			return
-		}
-
-		// 没在跑：自动启动。用户点了「停用」或没有可用版本时跳过——那是有意的
-		// 状态，不该被启动流程推翻。
-		cfg := srv.store.Get()
-		if cfg.MagpieDisabled {
-			logInfo("magpie 已被停用，不自动启动；可在「版本管理」里切换并启动一个版本")
-			return
-		}
-		if cfg.MagpieBin == "" {
-			logInfo("还没有可用的 magpie 版本，可在「版本管理」里下载")
-			return
-		}
-		if err := srv.mgr.Start(); err != nil {
-			logWarn("自动启动 magpie 失败：%v", err)
-			return
-		}
-		if srv.mgr.waitReady(90 * time.Second) {
-			if _, err := ensureGatewayKey(srv.store); err != nil {
-				logWarn("写入 magpie 网关密钥失败：%v", err)
-			}
-			srv.applyUIMode()
-		} else {
-			logWarn("magpie 启动后 90 秒内仍不可用")
 		}
 	}()
 
@@ -175,21 +150,9 @@ func main() {
 	}
 	close(stopTail)
 
-	// 鹊桥和 magpie 的生命周期绑定：控制台退出就带走 magpie。
-	// 限时 4 秒——FPK 的 stop 脚本等 5 秒就会 SIGKILL 控制台，超时没停完的部分
-	// 由脚本里的 stop-magpie 兜底。
-	stopped := make(chan struct{})
-	go func() {
-		if err := srv.mgr.Stop(); err != nil {
-			logInfo("退出时停止 magpie：%v", err)
-		}
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(4 * time.Second):
-		logWarn("退出时停止 magpie 超时，交给 FPK 的 stop 脚本收尾")
-	}
+	// 这里不主动停 magpie：控制台重启/升级时 magpie 应该继续给 agents 提供服务，
+	// 新控制台起来后会按「可执行文件路径」重新认领它。真正要停的时机是
+	// 「飞牛停应用」和「卸载」——那由 FPK 的 cmd/main stop（stop-magpie）负责。
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

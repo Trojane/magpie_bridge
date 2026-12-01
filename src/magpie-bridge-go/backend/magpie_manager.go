@@ -297,6 +297,18 @@ func magpieEnv(cfg Config) []string {
 
 // Start 用配置里的可执行文件与参数拉起 magpie。
 func (m *MagpieManager) Start() error {
+	// 端口上已经有一个 magpie 在跑时不能盲起：再起一个只会 bind 失败。先确认
+	// 它归不归鹊桥管——归鹊桥管说明已经在运行，别人的则要提示用户先处理掉。
+	if m.alreadyRunning() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		st := m.Status(ctx)
+		cancel()
+		if st.PID > 0 && m.ownsBinary(st.PID) {
+			return errors.New("magpie 已经在运行")
+		}
+		return fmt.Errorf("%w（%s），端口 %d 被它占着；请先用它自己的方式停止，或换一个端口", errNotManaged, procExePath(st.PID), st.Port)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -381,14 +393,15 @@ func (m *MagpieManager) Start() error {
 	return nil
 }
 
+// errNotManaged 表示「这个 magpie 不是鹊桥启动的」——鹊桥不该去停它，也不该
+// 在它占着端口的情况下再起一个。
+var errNotManaged = errors.New("magpie 不是由鹊桥启动的")
+
 // Stop 停止 magpie。优先优雅信号，超时后强杀。
 //
-// 鹊桥是 magpie 唯一的可视化管控入口，两者生命周期绑定：只要 magpie 在跑，
-// 不管它是不是这一次由 m.cmd 拉起的，都要能被停掉。
-//   - 有子进程句柄：直接按句柄发信号（能拿到真实退出状态）。
-//   - 没有句柄（控制台重启过、或 magpie 是升级前启动的）：先问 magpie 自己在跑
-//     哪个 PID，再按 PID 发信号。可执行文件在不在鹊桥的版本目录下只影响日志，
-//     不影响能不能停 —— 不然用户会遇到「界面明明在跑，却停不掉」。
+// 只停「归鹊桥管」的那个：有子进程句柄（本次拉起的），或者进程的可执行文件
+// 落在鹊桥的版本目录下（控制台重启过、或升级前由旧控制台拉起）。用户自己
+// 在别处启动的 magpie 不动——那不是鹊桥的资产，停了等于越权。
 func (m *MagpieManager) Stop() error {
 	m.mu.Lock()
 	cmd := m.cmd
@@ -415,7 +428,7 @@ func (m *MagpieManager) Stop() error {
 		return nil
 	}
 
-	// 没有子进程句柄：问一下 magpie 自己在跑哪个 PID，再按 PID 停。
+	// 没有子进程句柄：问一下 magpie 自己在跑哪个 PID，再确认归属。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	st := m.Status(ctx)
 	cancel()
@@ -423,11 +436,10 @@ func (m *MagpieManager) Stop() error {
 		return errors.New("magpie 没有在运行")
 	}
 	if !m.ownsBinary(st.PID) {
-		logInfo("正在停止 magpie（pid %d，程序文件不在鹊桥的版本目录里：%s）", st.PID, procExePath(st.PID))
-	} else {
-		logInfo("正在停止 magpie（pid %d，由鹊桥安装的版本）", st.PID)
+		return fmt.Errorf("%w（%s）", errNotManaged, procExePath(st.PID))
 	}
 	pid := st.PID
+	logInfo("正在停止 magpie（pid %d，由鹊桥安装的版本）", pid)
 	if err := interruptProcess(pid); err != nil {
 		logWarn("发送停止信号失败：%v，改为强制结束", err)
 		_ = killProcess(pid)
@@ -551,7 +563,11 @@ func (m *MagpieManager) reapOrphan() bool {
 
 func (m *MagpieManager) Restart() error {
 	if err := m.Stop(); err != nil {
-		// 停止失败也继续尝试启动 —— 用户点「重启」的意图很明确。
+		// 归鹊桥管的进程停不下来：继续尝试启动意义不大（端口还被占着），
+		// 直接把原因交给调用方。别的错误（本来就没在跑）仍然继续。
+		if errors.Is(err, errNotManaged) {
+			return err
+		}
 		logWarn("停止时出错：%v", err)
 	}
 	time.Sleep(500 * time.Millisecond)
