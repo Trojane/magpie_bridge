@@ -369,6 +369,8 @@ func (m *MagpieManager) Start() error {
 	}
 	m.cmd = cmd
 	m.startedAt = time.Now()
+	// 新进程可能听在别的端口上（或者用户改了网页端口），重新发现一次。
+	forgetWebEndpoint()
 	logInfo("已启动 magpie（pid %d）", cmd.Process.Pid)
 	m.notify()
 
@@ -425,6 +427,7 @@ func (m *MagpieManager) Stop() error {
 			_ = cmd.Process.Kill()
 		}
 		m.notify()
+		forgetWebEndpoint()
 		return nil
 	}
 
@@ -449,6 +452,7 @@ func (m *MagpieManager) Stop() error {
 	for time.Now().Before(deadline) {
 		if !processAlive(pid) {
 			m.notify()
+			forgetWebEndpoint()
 			return nil
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -458,6 +462,7 @@ func (m *MagpieManager) Stop() error {
 		return fmt.Errorf("结束 magpie 失败：%w", err)
 	}
 	m.notify()
+	forgetWebEndpoint()
 	return nil
 }
 

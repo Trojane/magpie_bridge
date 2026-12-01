@@ -170,7 +170,7 @@ onBeforeUnmount(() => {
   <div class="px-4 sm:px-8 pt-3 sm:pt-4 pb-8 sm:pb-12 max-w-6xl mx-auto">
     <PageHeader :title="t('nav_overview')" :icon="icons.overview" sticky>
       <button
-        v-if="settings?.magpieWebUrl"
+        v-if="settings?.magpieWebUrl && settings?.magpieWebPortActive"
         class="g-btn-secondary h-8 px-3 text-xs"
         @click="openMagpieEntry">
         {{ t('overview_enter') }}
@@ -184,7 +184,7 @@ onBeforeUnmount(() => {
         <ServiceCard class="ov-order-service" :status="status" :busy="busy" @start="startMagpie" @stop="askStop" @restart="askRestart" />
         <ConnectionCard
           class="ov-order-connection"
-          :web-url="settings?.magpieWebUrl || ''"
+          :web-url="settings?.magpieWebPortActive ? settings?.magpieWebUrl || '' : ''"
           :gateway-port="status?.port || settings?.magpiePort || 0"
           :running="!!status?.running" />
       </div>

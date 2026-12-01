@@ -59,6 +59,14 @@ type Config struct {
 	MagpiePort int    `json:"magpiePort"` // 网关端口，默认 3425
 	MagpieKey  string `json:"magpieKey"`  // 自动生成：只作 magpie 网页的 MAGPIE_WEB_KEY，网关回环免密不需要它
 	MagpieBin  string `json:"magpieBin"`  // magpie 可执行文件路径
+
+	// MagpieWebPort 是 magpie 网页界面的端口，0 表示自动发现。
+	//
+	// magpie 自己拉起（magpie web）时默认听 3430，app 的「浏览器访问」看
+	// web-page.json，装了系统服务看服务单元里的 --web=；控制台自己拉起时用
+	// 「网关端口 + 1」。所以这个端口不能写死，见 magpie_web.go 的发现逻辑；
+	// 只有自动发现不灵（比如容器把网页端口映射到别处）时才让用户手动指定。
+	MagpieWebPort int `json:"magpieWebPort"`
 	// MagpieDisabled 表示用户点了「停用」：控制台不使用任何版本，
 	// 也不会在启动时自动探测补上 MagpieBin。
 	MagpieDisabled bool   `json:"magpieDisabled"`
@@ -219,30 +227,35 @@ func (c Config) magpieURL() string {
 	return "http://" + c.magpieAddr()
 }
 
-// magpieWebPort 是 magpie 网页界面（magpie web 的 --addr）的端口。
+// magpieWebPort 是控制台自己拉起 magpie 时指定的网页端口。
 //
 // magpie web 是双端口：--addr 是网页 UI，MAGPIE_ADDR 是网关。两者不能相同
 // （实测同端口会 502）。控制台把网页反代到 /magpie/ 子路径，这个端口对用户
 // 不可见，固定取「网关端口 + 1」。
+//
+// 注意这只是「我们启动时用的端口」，不等于「反代该连的端口」：magpie 也可能
+// 由 app / 系统服务启动，端口在别处。反代目标一律走 webEndpoint()（见
+// magpie_web.go）。
 func (c Config) magpieWebPort() int {
 	return c.magpiePort() + 1
 }
 
-// magpieWebAddr 是 magpie 网页界面的监听地址。
+// magpieWebAddr 是控制台拉起 magpie 时网页界面的监听地址。
 func (c Config) magpieWebAddr() string {
 	return "127.0.0.1:" + strconv.Itoa(c.magpieWebPort())
-}
-
-// magpieWebURL 是控制台反代 magpie 网页界面时用的上游基址。
-func (c Config) magpieWebURL() string {
-	return "http://" + c.magpieWebAddr()
 }
 
 // magpieArgs 由端口推导启动参数：--addr 指向网页端口，网关端口由 MAGPIE_ADDR
 // 环境变量指定（见 magpie_manager.go 的 magpieEnv）。用户改端口后点启动，
 // 两个端口都会跟着变 —— 这是之前把 --addr 硬编码在可编辑参数里的直接后果。
+//
+// 用户在设置里指定了网页端口时用它；否则用「网关端口 + 1」。
 func (c Config) magpieArgs() []string {
-	return []string{"web", "--no-open", "--addr", c.magpieWebAddr()}
+	addr := c.magpieWebAddr()
+	if c.MagpieWebPort > 0 && c.MagpieWebPort <= 65535 {
+		addr = "127.0.0.1:" + strconv.Itoa(c.MagpieWebPort)
+	}
+	return []string{"web", "--no-open", "--addr", addr}
 }
 
 func (c Config) magpiePort() int {

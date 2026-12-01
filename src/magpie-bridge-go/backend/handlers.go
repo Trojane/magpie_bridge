@@ -346,6 +346,11 @@ type PublicSettings struct {
 	MagpieDataDir  string `json:"magpieDataDir"`
 	MagpieLogFile  string `json:"magpieLogFile"`
 	MagpieUIMode   string `json:"magpieUiMode"`
+	// MagpieWebPort 是 magpie 网页界面的端口，0 表示自动发现。
+	MagpieWebPort int `json:"magpieWebPort"`
+	// MagpieWebPortActive 是自动发现后实际在用的端口，0 表示没找到
+	// （magpie 没开启网页界面）。前端用它提示「网页界面不可用」。
+	MagpieWebPortActive int `json:"magpieWebPortActive"`
 	// MagpieGatewayKey 是手填的 magpie 网关密钥；只在 magpie 跑在容器/网桥后
 	// （控制台被当远端、回环免密不成立）时才需要。
 	MagpieGatewayKey string     `json:"magpieGatewayKey"`
@@ -369,16 +374,19 @@ func (s *server) publicSettings() PublicSettings {
 		MagpieDataDir:    cfg.MagpieDataDir,
 		MagpieLogFile:    cfg.MagpieLogFile,
 		MagpieUIMode:     cfg.magpieUIMode(),
+		MagpieWebPort:    cfg.MagpieWebPort,
 		MagpieGatewayKey: cfg.MagpieGatewayKey,
-		BackupDir:        cfg.BackupDir,
-		ExtraDirs:        cfg.ExtraDirs,
-		UpdateCheck:      cfg.UpdateCheck,
-		GithubMirror:     cfg.GithubMirror,
-		HttpProxy:        cfg.HttpProxy,
-		MagpieProxy:      cfg.MagpieProxy,
-		ConsoleVersion:   consoleVersion,
-		DataDir:          s.store.Dir(),
-		MagpieWebURL:     s.baseURL + magpieWebPath + "/",
+		// 实际在用的网页端口：0 表示没找到（magpie 没开启网页界面）。
+		MagpieWebPortActive: cfg.webEndpoint().Port,
+		BackupDir:           cfg.BackupDir,
+		ExtraDirs:           cfg.ExtraDirs,
+		UpdateCheck:         cfg.UpdateCheck,
+		GithubMirror:        cfg.GithubMirror,
+		HttpProxy:           cfg.HttpProxy,
+		MagpieProxy:         cfg.MagpieProxy,
+		ConsoleVersion:      consoleVersion,
+		DataDir:             s.store.Dir(),
+		MagpieWebURL:        s.baseURL + magpieWebPath + "/",
 	}
 }
 
@@ -406,6 +414,10 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		}
 		c.MagpieDataDir = expandPath(body.MagpieDataDir)
 		c.MagpieLogFile = expandPath(body.MagpieLogFile)
+		if body.MagpieWebPort < 0 || body.MagpieWebPort > 65535 {
+			return fmt.Errorf("magpie 网页端口必须是 0（自动）或 1-65535")
+		}
+		c.MagpieWebPort = body.MagpieWebPort
 		switch body.MagpieUIMode {
 		case uiModeFull, uiModeGateway, uiModeAuto:
 			c.MagpieUIMode = body.MagpieUIMode
@@ -443,6 +455,12 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "保存失败："+err.Error())
 		return
+	}
+	// 端口/数据目录变了，之前发现的网页端口就作废了。
+	if cfg := s.store.Get(); cfg.magpiePort() != oldCfg.magpiePort() ||
+		cfg.MagpieDataDir != oldCfg.MagpieDataDir ||
+		cfg.MagpieWebPort != oldCfg.MagpieWebPort {
+		forgetWebEndpoint()
 	}
 	// 密钥或数据目录变了就把它写进 magpie 的密钥表：magpie 每次请求都重读
 	// caller-keys.json，所以已经跑着的 magpie 也会立刻认这把新密钥。

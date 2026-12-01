@@ -253,6 +253,10 @@ export interface Settings {
   magpieDataDir: string
   magpieLogFile: string
   magpieUiMode: string
+  /** magpie 网页界面的端口，0 = 自动发现。 */
+  magpieWebPort: number
+  /** 自动发现后实际在用的网页端口，0 = 没找到（magpie 没开启网页界面）。 */
+  magpieWebPortActive: number
   /** 手填的 magpie 网关密钥；magpie 跑在容器里时（宿主机看不到它的数据目录）才需要。 */
   magpieGatewayKey: string
   backupDir: string

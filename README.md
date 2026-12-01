@@ -76,7 +76,7 @@
 - **SSE 而不是轮询。** 后端推、前端收，省电且移动端更稳；响应头带 `X-Accel-Buffering: no`，否则飞牛网关 / nginx 会把事件攒成一批再发，表现为「要等 30 秒才出结果」。
 - **同时监听 TCP 与 unix socket。** 飞牛网关（`trim_http_cgi`）不连端口，而是连应用目录下的 `magpiebridge.sock`（由 `app/ui/config` 的 `gatewaySocket` 指定）。少一个监听，桌面点开就是 Bad Gateway，所以这两个名字必须一致，`tools/build_fpk.py` 里有对应的自检。
 - **前端零 UI 框架。** 只有 Vue + Tailwind，图标是内联 SVG（`src/utils/icons.ts`），没有图标库、没有组件库、没有 Web 字体，首屏 gzip 后约 60KB。
-- **两个桌面入口。** `app/ui/config` 声明了两个 `.url`：`magpiebridge.console`（鹊桥）与 `magpiebridge.magpie`（magpie 网页）。第二个入口把 magpie 自带的网页界面反代到 `/app/magpiebridge/magpie/`——注入 `<base>`、改写 HTML/JS/CSS 里的根绝对路径、注入 `?k=` cookie，让它在飞牛网关的子路径下也能用。magpie 网页管 providers / routing / plugins / sessions，鹊桥管「看状态、管版本、管目录备份、看日志」，各管一段。
+- **两个桌面入口。** `app/ui/config` 声明了两个 `.url`：`magpiebridge.console`（鹊桥）与 `magpiebridge.magpie`（magpie 网页）。第二个入口把 magpie 自带的网页界面反代到 `/app/magpiebridge/magpie/`——注入 `<base>`、改写 HTML/JS/CSS 里的根绝对路径、注入 `?k=` cookie，让它在飞牛网关的子路径下也能用。**反代目标端口是自动发现的**，不是写死的「网关端口 + 1」：magpie 自己 `magpie web` 启动时默认 3430，app 的「浏览器访问」看 `<数据目录>/web-page.json`，系统服务看服务单元里的 `--web=`；控制台按这个顺序逐个验证（首页里出现 magpie 才算），找到后才反代，cookie 名也跟着实际端口走。都找不到时（magpie 没开网页界面）给一句能照着做的提示，而不是一串 `dial tcp … connection refused`。magpie 网页管 providers / routing / plugins / sessions，鹊桥管「看状态、管版本、管目录备份、看日志」，各管一段。
 - **magpie 是双端口。** `--addr` 是网页 UI 端口，`MAGPIE_ADDR` 是网关端口。鹊桥启动 magpie 时注入 `MAGPIE_ADDR=127.0.0.1:<设置的端口>`，网页端口用「端口 + 1」；网关绑定回环时本机请求免密，所以控制台直连网关不发 Bearer 头。网页密钥（`MAGPIE_WEB_KEY`）只用于反代时注入 cookie，不暴露给用户。
 
 ### 目录结构
@@ -102,6 +102,7 @@ magpie-bridge/
 │   │   │   ├── magpie_ui_mode.go    magpie 网页界面形态（完整 / 网关 / 自动）
 │   │   │   ├── magpie_auth.go       magpie 网关密钥（手填 / lanKey / caller-keys.json）
 │   │   │   ├── magpie_key.go        生成网关密钥并写进 magpie 的 caller-keys.json
+│   │   │   ├── magpie_web.go        发现 magpie 网页实例的真实端口与页面密钥
 │   │   │   ├── http_helpers.go      JSON / IP / 错误输出
 │   │   │   ├── static.go            嵌入资源与 SPA 兜底
 │   │   │   ├── config.go            配置读写

@@ -134,6 +134,10 @@ const zh = {
 
   // ===== 概览：版本 =====
   overview_version_card: '版本',
+  overview_version_hint: '点击版本号查看详情',
+  overview_magpie_version: 'magpie 服务版本',
+  overview_auth_note: '读取受限：magpie 在运行，但控制台没有可用的网关密钥。',
+  overview_external_note: '这个 magpie 不是鹊桥启动的，停止与重启请用它自己的方式。',
   overview_current_version: '当前版本',
   overview_latest_version: '最新版本',
   overview_up_to_date: '已是最新版本',
@@ -241,8 +245,12 @@ const zh = {
   settings_section_connection: 'magpie 连接',
   settings_magpie_port: '网关端口',
   settings_magpie_port_hint: 'magpie 网关在本机监听的端口，默认 3425；改完保存后到概览页重启 magpie 生效',
+  settings_magpie_web_port: '网页端口',
+  settings_magpie_web_port_hint: '留 0 自动发现：magpie 自己启动时默认 3430，由鹊桥启动时用「网关端口 + 1」；自动发现不灵（比如容器改了映射）才需要手填',
   settings_magpie_web: 'magpie 网页',
   settings_magpie_web_open: '在新窗口打开',
+  settings_magpie_web_missing: 'magpie 没有开启网页界面：在 magpie 应用里打开「设置 › 网络与共享 › 浏览器访问」，或由鹊桥启动 magpie',
+  settings_magpie_web_port_active: '实际使用端口：{port}',
 
   settings_section_process: 'magpie 进程',
   settings_magpie_bin: 'magpie 可执行文件',
@@ -484,6 +492,10 @@ const en: Record<string, string> = {
   connect_stopped_hint: 'magpie is not running, so the addresses are unavailable.',
 
   overview_version_card: 'Version',
+  overview_version_hint: 'Click the version to see details',
+  overview_magpie_version: 'magpie server version',
+  overview_auth_note: 'Limited: magpie is running, but the console has no usable gateway key.',
+  overview_external_note: 'This magpie was not started by the console; stop and restart it its own way.',
   overview_current_version: 'Current',
   overview_latest_version: 'Latest',
   overview_up_to_date: 'Up to date',
@@ -586,8 +598,12 @@ const en: Record<string, string> = {
   settings_section_connection: 'magpie connection',
   settings_magpie_port: 'Gateway port',
   settings_magpie_port_hint: 'Port magpie listens on locally, 3425 by default; restart magpie on the overview page after saving',
+  settings_magpie_web_port: 'Web port',
+  settings_magpie_web_port_hint: 'Leave 0 to detect: magpie uses 3430 when it starts itself, gateway port + 1 when the console starts it. Set it only when detection fails (a container remaps it, for example)',
   settings_magpie_web: 'magpie web page',
   settings_magpie_web_open: 'Open in a new window',
+  settings_magpie_web_missing: 'magpie is not serving a web page: turn on Settings › Network and sharing › Browser access in the magpie app, or let the console start magpie',
+  settings_magpie_web_port_active: 'Using port {port}',
 
   settings_section_process: 'magpie process',
   settings_magpie_bin: 'magpie executable',

@@ -3,14 +3,19 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
+
+// errNoMagpieWeb 表示这份 magpie 根本没有开启网页界面。
+var errNoMagpieWeb = errors.New("magpie 没有开启网页界面")
 
 // 这里处理 magpie 网页界面的「形态」：完整模式 / 网关模式 / 自动。
 //
@@ -134,17 +139,22 @@ func looksLikeMagpieSettings(settings map[string]json.RawMessage) bool {
 
 // postGatewayMode 是兜底路径：调 magpie 网页端的接口。
 func postGatewayMode(cfg Config, mode string) error {
+	ep := cfg.webEndpoint()
+	if !ep.ok() {
+		return errNoMagpieWeb
+	}
 	body, err := json.Marshal(map[string]string{"mode": mode})
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, cfg.magpieWebURL()+gatewayModePath, bytes.NewReader(body))
+	target := "http://127.0.0.1:" + strconv.Itoa(ep.Port) + gatewayModePath
+	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if cfg.MagpieKey != "" {
-		req.Header.Set("Cookie", magpieWebCookie(cfg)+"="+cfg.MagpieKey)
+	if ep.Key != "" {
+		req.Header.Set("Cookie", magpieWebCookieName(ep.Port)+"="+ep.Key)
 	}
 	client := httpClientFor(cfg, 10*time.Second)
 	resp, err := client.Do(req)

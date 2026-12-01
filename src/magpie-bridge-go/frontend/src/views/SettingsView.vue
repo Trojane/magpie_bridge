@@ -33,6 +33,8 @@ const form = reactive<Settings>({
   magpieDataDir: '',
   magpieLogFile: '',
   magpieUiMode: 'full',
+  magpieWebPort: 0,
+  magpieWebPortActive: 0,
   magpieGatewayKey: '',
   backupDir: '',
   extraDirs: [],
@@ -77,6 +79,7 @@ function snapshot(): string {
     magpieDataDir: form.magpieDataDir.trim(),
     magpieLogFile: form.magpieLogFile.trim(),
     magpieUiMode: form.magpieUiMode,
+    magpieWebPort: form.magpieWebPort,
     magpieGatewayKey: form.magpieGatewayKey.trim(),
     backupDir: form.backupDir.trim(),
     updateCheck: form.updateCheck,
@@ -117,6 +120,8 @@ function fill(s: Settings) {
   form.magpieDataDir = s.magpieDataDir || ''
   form.magpieLogFile = s.magpieLogFile || ''
   form.magpieUiMode = s.magpieUiMode || 'full'
+  form.magpieWebPort = s.magpieWebPort || 0
+  form.magpieWebPortActive = s.magpieWebPortActive || 0
   form.magpieGatewayKey = s.magpieGatewayKey || ''
   form.backupDir = s.backupDir || ''
   form.extraDirs = s.extraDirs || []
@@ -265,12 +270,28 @@ onBeforeUnmount(() => {
             <input v-model.number="form.magpiePort" type="number" min="1" max="65535" inputmode="numeric" class="g-input font-mono" @change="onPendingChange" />
             <p class="text-xs text-ink-faint dark:text-[#8A8A92] mt-1.5">{{ t('settings_magpie_port_hint') }}</p>
           </label>
+          <label class="block">
+            <span class="block text-sm text-ink-soft dark:text-[#A6A6AD] mb-1.5">{{ t('settings_magpie_web_port') }}</span>
+            <input
+              v-model.number="form.magpieWebPort"
+              type="number"
+              min="0"
+              max="65535"
+              inputmode="numeric"
+              class="g-input font-mono"
+              placeholder="0"
+              @change="onPendingChange" />
+            <p class="text-xs text-ink-faint dark:text-[#8A8A92] mt-1.5">{{ t('settings_magpie_web_port_hint') }}</p>
+          </label>
           <div class="rounded-lg bg-black/[0.03] dark:bg-white/[0.05] px-3 py-2.5">
             <div class="text-[11px] text-ink-soft">{{ t('settings_magpie_web') }}</div>
-            <a v-if="form.magpieWebUrl" :href="form.magpieWebUrl" target="_blank" rel="noopener" class="font-mono text-xs text-brand hover:underline break-all">
+            <a v-if="form.magpieWebPortActive" :href="form.magpieWebUrl" target="_blank" rel="noopener" class="font-mono text-xs text-brand hover:underline break-all">
               {{ t('settings_magpie_web_open') }}
             </a>
-            <span v-else class="font-mono text-xs text-ink-faint">—</span>
+            <span v-else class="text-xs text-warning-ink">{{ t('settings_magpie_web_missing') }}</span>
+            <div v-if="form.magpieWebPortActive" class="text-[11px] text-ink-faint mt-1 font-mono">
+              {{ t('settings_magpie_web_port_active', { port: form.magpieWebPortActive }) }}
+            </div>
           </div>
           <label class="block">
             <span class="block text-sm text-ink-soft dark:text-[#A6A6AD] mb-1.5">{{ t('settings_gateway_key') }}</span>

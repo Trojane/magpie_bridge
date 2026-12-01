@@ -8,10 +8,9 @@ const emit = defineEmits<{ start: []; stop: []; restart: [] }>()
 
 const { t } = useI18n()
 
-// 只有确认在运行时才显示「停止 / 重启」。状态还没拿到、或 magpie 根本没装/没跑时，
-// 只给「启动」——否则版本卡上写着「未安装」，旁边却有个「重启」，用户会以为能重启一个不存在的东西。
+// 只有确认在运行时才显示「停止 / 重启」。状态还没拿到、或 magpie 根本没跑时只给
+// 「启动」——否则版本卡上写着「未运行」，旁边却有个「重启」。
 const running = computed(() => props.status?.running === true)
-const unreachable = computed(() => !!props.status && !props.status.running)
 
 // ---- 运行时间前端秒表 ----
 // 后端只在状态变化时推一次 uptimeSec，界面上会一动不动；这里按 pid 定一个基准，
@@ -99,89 +98,57 @@ const pidText = computed(() => {
 
 // 鹊桥只管自己拉起的 magpie：判定依据是进程可执行文件的路径（落在
 // <数据目录>/magpie/versions/ 下才算）。用户手动起的、系统服务起的 magpie
-// 归它们自己管——鹊桥不越权去停或换，只提示一句。
+// 归它们自己管——鹊桥不越权去停或换。
 const manageable = computed(() => !!props.status?.managed)
 
 // 用户点过「停用」：控制台不使用任何版本，启动按钮也点不动。
 const disabled = computed(() => props.status?.disabled === true)
 
-const statusLabel = computed(() => {
-  if (!props.status) return t('common_loading')
-  if (props.status.authError) return t('overview_running_limited')
-  if (props.status.running) return t('overview_running')
-  if (disabled.value) return t('overview_disabled')
-  return t('overview_stopped')
-})
-const statusDot = computed(() => {
-  if (!props.status) return 'bg-ink-faint'
-  if (props.status.authError) return 'bg-warning'
-  if (props.status.running) return 'bg-success'
-  return unreachable.value ? 'bg-danger' : 'bg-ink-faint'
+// 卡片里只留一行必要的说明：读不到状态、连不上、不是鹊桥起的、或已停用。
+// 其余细节（完整错误、主机名、模型数量）在日志页里，不往卡片上堆。
+const note = computed<{ text: string; cls: string } | null>(() => {
+  const s = props.status
+  if (!s) return null
+  if (s.authError) return { text: t('overview_auth_note'), cls: 'text-warning-ink' }
+  if (!s.running && disabled.value) return { text: t('overview_disabled_hint'), cls: 'text-ink-faint' }
+  if (!s.running && s.error) return { text: t('overview_unreachable'), cls: 'text-danger-ink' }
+  if (s.running && !manageable.value) return { text: t('overview_external_note'), cls: 'text-ink-faint' }
+  return null
 })
 </script>
 
 <template>
   <section class="g-card g-card-hover p-5 flex flex-col">
-    <div class="flex items-start justify-between gap-3 mb-4">
-      <div class="min-w-0">
-        <h2 class="font-display text-base font-semibold text-ink dark:text-white">magpie</h2>
-        <p class="text-xs text-ink-faint mt-1">
-          <span v-if="status?.port" class="font-mono">
-            {{ t('overview_port') }} {{ status.port }}
-          </span>
-          <span v-if="status?.port && status?.version" class="mx-1">·</span>
-          <span v-if="status?.version" class="font-mono">v{{ status.version }}</span>
-          <span v-if="!status?.port && !status?.version">{{ t('overview_subtitle') }}</span>
-        </p>
-      </div>
-      <span class="g-status shrink-0">
-        <span class="w-1.5 h-1.5 rounded-full" :class="statusDot"></span>
-        {{ statusLabel }}
-      </span>
+    <div class="mb-4">
+      <h2 class="font-display text-base font-semibold text-ink dark:text-white">magpie</h2>
+      <p class="text-xs text-ink-faint dark:text-[#8A8A92] mt-1">{{ t('overview_subtitle') }}</p>
     </div>
 
     <!-- 四宫格：CPU / 内存 / PID / 运行时间 -->
     <div class="grid grid-cols-2 gap-3 mb-4">
       <div class="rounded-lg bg-black/[0.03] dark:bg-white/[0.05] px-3 py-2.5">
-        <div class="text-[11px] text-ink-soft">{{ t('overview_cpu') }}</div>
+        <div class="text-[11px] text-ink-soft dark:text-[#A6A6AD] mb-0.5">{{ t('overview_cpu') }}</div>
         <div class="font-mono text-sm font-semibold" :class="cpuClass">{{ cpuValue }}</div>
       </div>
       <div class="rounded-lg bg-black/[0.03] dark:bg-white/[0.05] px-3 py-2.5">
-        <div class="text-[11px] text-ink-soft">{{ t('overview_memory') }}</div>
+        <div class="text-[11px] text-ink-soft dark:text-[#A6A6AD] mb-0.5">{{ t('overview_memory') }}</div>
         <div class="font-mono text-sm font-semibold" :class="memClass">{{ memText }}</div>
       </div>
       <div class="rounded-lg bg-black/[0.03] dark:bg-white/[0.05] px-3 py-2.5">
-        <div class="text-[11px] text-ink-soft">{{ t('overview_pid') }}</div>
-        <div class="font-mono text-sm font-semibold text-ink dark:text-white">{{ pidText }}</div>
+        <div class="text-[11px] text-ink-soft dark:text-[#A6A6AD] mb-0.5">{{ t('overview_pid') }}</div>
+        <div class="font-mono text-sm font-semibold text-ink dark:text-[#EDEDF0]">{{ pidText }}</div>
       </div>
       <div class="rounded-lg bg-black/[0.03] dark:bg-white/[0.05] px-3 py-2.5">
-        <div class="text-[11px] text-ink-soft">{{ t('overview_uptime') }}</div>
-        <div class="font-mono text-sm font-semibold text-ink dark:text-white">{{ uptimeText }}</div>
+        <div class="text-[11px] text-ink-soft dark:text-[#A6A6AD] mb-0.5">{{ t('overview_uptime') }}</div>
+        <div class="font-mono text-sm font-semibold text-ink dark:text-[#EDEDF0]">{{ uptimeText }}</div>
       </div>
     </div>
 
-    <!-- 出错时把原因摊开：只说「未运行」用户根本不知道是端口冲突还是二进制跑不起来 -->
-    <p v-if="status?.error" class="text-[11px] text-danger-ink break-all mb-3">{{ status.error }}</p>
-    <!-- magpie 在跑、但控制台被它拒了（401 / 429）：进程是活的，只是读不到状态 -->
-    <p v-if="status?.authError" class="text-[11px] text-warning-ink break-all mb-3">{{ status.authError }}</p>
+    <p v-if="note" class="text-[11px] mb-3" :class="note.cls">{{ note.text }}</p>
 
-    <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-faint mb-4">
-      <span v-if="status?.models">{{ t('overview_models') }}: <span class="font-mono">{{ status.models }}</span></span>
-      <span v-if="status?.hostname">{{ t('overview_hostname') }}: <span class="font-mono">{{ status.hostname }}</span></span>
-      <span v-if="running">{{ manageable ? t('overview_managed_by_console') : t('overview_managed_external') }}</span>
-    </div>
-
-    <!-- 操作按钮：未运行时只有「启动」；运行中且归鹊桥管才给「停止」「重启」。
-         不由鹊桥启动的 magpie 只显示一句说明——那不是鹊桥的资产，停了等于越权。
-         启动仍占第一列，否则单个按钮会被拉长成整行。
-         已停用：没有可用版本，别摆一个点了会报错的「启动」。 -->
-    <div v-if="disabled && !running" class="mt-auto pt-1 text-[11px] text-ink-faint">
-      {{ t('overview_disabled_hint') }}
-    </div>
-    <div v-else-if="running && !manageable" class="mt-auto pt-1 text-[11px] text-ink-faint">
-      {{ t('overview_external_stop_hint') }}
-    </div>
-    <div v-else class="grid grid-cols-2 gap-3 mt-auto">
+    <!-- 启停操作：两列栅格，按钮宽度与小面板一致。停止时只剩「启动」，仍占第一列 ——
+         不要改成单列或 flex 撑满，否则按钮会被拉长。 -->
+    <div class="grid grid-cols-2 gap-3 mt-auto">
       <button
         v-if="!running"
         class="g-btn-primary !h-9 !text-sm bg-success-ink hover:bg-success-ink/90"
@@ -190,10 +157,18 @@ const statusDot = computed(() => {
         {{ busy ? t('overview_starting') : t('overview_start') }}
       </button>
       <template v-else>
-        <button class="g-btn-danger !h-9 !text-sm" :disabled="busy" @click="emit('stop')">
+        <button
+          class="g-btn-danger !h-9 !text-sm"
+          :disabled="busy || !manageable"
+          :title="manageable ? '' : t('overview_external_note')"
+          @click="emit('stop')">
           {{ t('overview_stop') }}
         </button>
-        <button class="g-btn-warning !h-9 !text-sm" :disabled="busy" @click="emit('restart')">
+        <button
+          class="g-btn-warning !h-9 !text-sm"
+          :disabled="busy || !manageable"
+          :title="manageable ? '' : t('overview_external_note')"
+          @click="emit('restart')">
           {{ t('overview_restart') }}
         </button>
       </template>
