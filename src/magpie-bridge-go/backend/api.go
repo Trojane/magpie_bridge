@@ -62,6 +62,10 @@ func (s *server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
 	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
+	// magpie 网关密钥：控制台自动生成并写进 magpie 的 caller-keys.json，
+	// 设置页只负责展示与「重新生成」，用户不需要手工复制粘贴。
+	mux.HandleFunc("GET /api/settings/gateway-key", s.handleGatewayKeyShow)
+	mux.HandleFunc("POST /api/settings/gateway-key/regenerate", s.handleGatewayKeyRegenerate)
 
 	// 平台注入的运行时信息（应用名）：飞牛网页授权页 /app-auth/pick-user-file 必须带 appName
 	mux.HandleFunc("GET /api/runtime", s.handleRuntime)

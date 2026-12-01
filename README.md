@@ -31,7 +31,7 @@
 
 ### 设置
 
-- **magpie 连接**：网关端口（1–65535，默认 3425）。控制台与 magpie 永远同机回环，不需要填 ip:端口，也不需要填密钥——控制台会自己从 magpie 的数据目录读它的网关密钥（`settings.json` 的 `lanKey`，或 `caller-keys.json` 里第一个可用条目）随请求发送：本机上 magpie 对回环免密，带着也没坏处；而在 NAS 上 magpie 常常跑在网桥后面、把控制台当远端，没有密钥就会 401，反复重试还会被 429 限流。magpie 自己的网页界面有独立入口（见「技术架构」）。
+- **magpie 连接**：网关端口（1–65535，默认 3425）。控制台与 magpie 永远同机回环，不需要填 ip:端口。网关密钥由控制台自己生成并**在拉起 magpie 之前写进它的 `caller-keys.json`**，不需要用户生成、复制、粘贴：本机上 magpie 对回环免密，带着也没坏处；而在 NAS 上 magpie 常常跑在网桥/容器后面、把控制台当远端，没有密钥就会 401，反复重试还会被 429 限流。容器部署时宿主机看不到容器的数据目录，设置页会显示「未写入 magpie」，这时才需要去 magpie 网页「Gateway › Gateway keys」生成一把粘进来。magpie 自己的网页界面有独立入口（见「技术架构」）。
 - **magpie 进程**：是否允许控制台管理进程、magpie 界面形态（完整 / 网关 / 自动）。形态是直接写进 magpie 数据目录里 `settings.json` 的 `gatewayMode`（magpie 会热重载，1 秒左右生效），所以即使 magpie 不是控制台启动的也能改。启动参数由端口自动派生，不再手填；可执行文件路径只读展示，从概览的版本管理里切换。
 - **代理与加速**：两个代理分开配——「鹊桥下载代理」只给控制台自己下载版本、检查更新用；「magpie 进程代理」以 `HTTP_PROXY`/`HTTPS_PROXY` 注入 magpie 子进程。都支持 http / https / socks5，留空表示不走代理。另有 GitHub 加速源（内置常用源 + 自定义）。
 - **界面与更新**：是否自动检查 magpie 更新、主题、语言。数据目录、日志文件这类路径只在需要时以只读方式展示，不再手填。
@@ -100,6 +100,7 @@ magpie-bridge/
 │   │   │   ├── backup.go            备份、恢复（异步 + 进度 + 取消）、更新检查
 │   │   │   ├── magpie_ui_mode.go    magpie 网页界面形态（完整 / 网关 / 自动）
 │   │   │   ├── magpie_auth.go       magpie 网关密钥（手填 / lanKey / caller-keys.json）
+│   │   │   ├── magpie_key.go        生成网关密钥并写进 magpie 的 caller-keys.json
 │   │   │   ├── http_helpers.go      JSON / IP / 错误输出
 │   │   │   ├── static.go            嵌入资源与 SPA 兜底
 │   │   │   ├── config.go            配置读写

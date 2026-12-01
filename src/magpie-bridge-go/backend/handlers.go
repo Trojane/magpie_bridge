@@ -429,12 +429,28 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("magpie 代理：%w", err)
 		}
 		c.MagpieProxy = mproxy
-		c.MagpieGatewayKey = strings.TrimSpace(body.MagpieGatewayKey)
+		// 网关密钥由控制台自动生成并写进 magpie 的 caller-keys.json（见
+		// magpie_key.go）。这里只在用户显式换了一把新密钥时接受它；空值表示
+		// 「保持现状」—— 设置页是只读展示，不会因为没填就把它清掉。
+		if key := strings.TrimSpace(body.MagpieGatewayKey); key != "" {
+			if err := validGatewayKey(key); err != nil {
+				return err
+			}
+			c.MagpieGatewayKey = key
+		}
 		return nil
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "保存失败："+err.Error())
 		return
+	}
+	// 密钥或数据目录变了就把它写进 magpie 的密钥表：magpie 每次请求都重读
+	// caller-keys.json，所以已经跑着的 magpie 也会立刻认这把新密钥。
+	if cfg := s.store.Get(); cfg.MagpieGatewayKey != oldCfg.MagpieGatewayKey ||
+		cfg.MagpieDataDir != oldCfg.MagpieDataDir {
+		if err := writeCallerKey(cfg.MagpieDataDir, cfg.MagpieGatewayKey); err != nil {
+			logWarn("写入 magpie 网关密钥失败：%v", err)
+		}
 	}
 	// 备份目录换了就把旧备份搬过去：用户改目录的本意是「以后都存这儿」，
 	// 不是「把之前的历史丢掉」。

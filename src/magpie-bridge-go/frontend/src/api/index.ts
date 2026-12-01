@@ -309,6 +309,10 @@ export const api = {
 
   getSettings: () => request<Settings>('GET', 'api/settings'),
   saveSettings: (s: Settings) => request<Settings>('PUT', 'api/settings', s),
+  gatewayKey: () =>
+    request<{ magpieGatewayKey: string; inMagpie: boolean }>('GET', 'api/settings/gateway-key'),
+  regenerateGatewayKey: () =>
+    request<{ ok: boolean; magpieGatewayKey: string }>('POST', 'api/settings/gateway-key/regenerate'),
 
   directories: () => request<{ data: DirEntry[] }>('GET', 'api/directories'),
   addDirectory: (path: string, label: string) =>

@@ -303,6 +303,14 @@ func (m *MagpieManager) Start() error {
 	// 启动参数由端口推导：用户在设置里改了端口，这里必须跟着变，
 	// 否则 magpie 仍然监听旧端口，而控制台去新端口探活，概览页就一直是「已停止」。
 	args := cfg.magpieArgs()
+
+	// 先把网关密钥写进 magpie 的 caller-keys.json，再拉起进程：这样 magpie
+	// 一起来就认这把密钥，控制台读状态不需要用户手工生成、复制、粘贴
+	// （见 magpie_key.go）。写不进去（容器部署时宿主机看不到数据目录）
+	// 只记一条警告，不影响启动本身。
+	if _, err := ensureGatewayKey(m.store); err != nil {
+		logWarn("写入 magpie 网关密钥失败：%v", err)
+	}
 	// 先探一次 --version：可执行文件起不来（缺动态库、架构不符）时能立刻
 	// 把真正的原因（比如 libwebkit2gtk-4.1.so.0 not found）报给用户，
 	// 而不是先回「已启动」再让进程悄悄退出。

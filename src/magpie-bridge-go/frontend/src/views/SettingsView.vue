@@ -55,6 +55,11 @@ const saveHintShown = ref(false)
 const mirrorSelect = ref('')
 const mirrorCustom = ref('')
 
+// 网关密钥：控制台自动生成并写进 magpie 的 caller-keys.json，设置页只展示。
+// inMagpie 为 false 说明数据目录不对（容器部署），这时才需要用户自己粘一把。
+const keyInMagpie = ref(true)
+const regenerating = ref(false)
+
 const THEME_OPTIONS: { value: ThemeMode; key: I18nKey; icon: string }[] = [
   { value: 'light', key: 'theme_light', icon: icons.sun },
   { value: 'dark', key: 'theme_dark', icon: icons.moon },
@@ -134,10 +139,46 @@ async function load() {
   loading.value = true
   try {
     fill(await api.getSettings())
+    // 密钥是否已经写进 magpie 的密钥表：写进去了就不用用户操心；写不进去
+    // （容器部署时宿主机看不到数据目录）才提示用户去 magpie 网页生成一把。
+    try {
+      const k = await api.gatewayKey()
+      keyInMagpie.value = k.inMagpie
+    } catch {
+      keyInMagpie.value = false
+    }
   } catch (e) {
     toast.show((e as Error).message || t('common_network_error'), 'error')
   } finally {
     loading.value = false
+  }
+}
+
+// 换一把新密钥：后端会写进 caller-keys.json 并删掉旧的，前端只需要刷新。
+async function regenerateKey() {
+  regenerating.value = true
+  try {
+    const res = await api.regenerateGatewayKey()
+    form.magpieGatewayKey = res.magpieGatewayKey
+    keyInMagpie.value = true
+    initial.value = snapshot()
+    unsaved.value = false
+    toast.show(t('settings_gateway_key_regenerated'), 'success')
+  } catch (e) {
+    toast.show((e as Error).message || t('common_network_error'), 'error')
+  } finally {
+    regenerating.value = false
+  }
+}
+
+async function copyKey() {
+  const text = form.magpieGatewayKey
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    toast.show(t('settings_gateway_key_copied'), 'success')
+  } catch {
+    toast.show(text, 'info')
   }
 }
 
@@ -239,9 +280,26 @@ onBeforeUnmount(() => {
             <input
               v-model="form.magpieGatewayKey"
               class="g-input font-mono text-xs"
+              :readonly="keyInMagpie"
               :placeholder="t('settings_gateway_key_placeholder')"
               autocomplete="off"
               @change="onPendingChange" />
+            <div class="flex flex-wrap items-center gap-2 mt-2">
+              <button
+                class="g-btn-secondary h-7 px-2.5 text-xs"
+                :disabled="regenerating"
+                @click="regenerateKey">
+                {{ regenerating ? t('common_loading') : t('settings_gateway_key_regenerate') }}
+              </button>
+              <button class="g-btn-secondary h-7 px-2.5 text-xs" :disabled="!form.magpieGatewayKey" @click="copyKey">
+                {{ t('settings_gateway_key_copy') }}
+              </button>
+              <span
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
+                :class="keyInMagpie ? 'bg-brand/10 text-brand' : 'bg-warning-ink/10 text-warning-ink'">
+                {{ keyInMagpie ? t('settings_gateway_key_ready') : t('settings_gateway_key_missing') }}
+              </span>
+            </div>
             <p class="text-xs text-ink-faint dark:text-[#8A8A92] mt-1.5">{{ t('settings_gateway_key_hint') }}</p>
           </label>
         </div>

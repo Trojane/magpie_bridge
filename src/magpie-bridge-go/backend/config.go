@@ -299,6 +299,11 @@ func (c *Config) applyDefaults() {
 	if c.MagpieLogFile == "" {
 		c.MagpieLogFile = detectMagpieLogFile(c.MagpieDataDir)
 	}
+	if c.MagpieGatewayKey == "" {
+		// 控制台自己的网关密钥：启动 magpie 前写进它的 caller-keys.json，
+		// 这样读状态不用用户手工生成、复制、粘贴（见 magpie_key.go）。
+		c.MagpieGatewayKey = newGatewayKey()
+	}
 	if c.magpieUIMode() != c.MagpieUIMode {
 		// 空值或非法值（老配置升级上来是空串）统一写成默认的完整模式。
 		c.MagpieUIMode = defaultMagpieUIMode

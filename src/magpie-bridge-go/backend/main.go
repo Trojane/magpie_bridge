@@ -101,6 +101,11 @@ func main() {
 			err := srv.client.Ping(ctx)
 			cancel()
 			if err == nil {
+				// magpie 已经在跑（控制台重启的常见情形）：先保证密钥在它的
+				// 密钥表里，再补一次界面形态。两件事都是「尽力而为」。
+				if _, err := ensureGatewayKey(srv.store); err != nil {
+					logWarn("写入 magpie 网关密钥失败：%v", err)
+				}
 				srv.applyUIMode()
 				return
 			}
