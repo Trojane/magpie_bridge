@@ -33,17 +33,39 @@ func (c *MagpieClient) refresh() {
 	c.base = c.store.Get().magpieURL()
 }
 
+// magpieHTTPError 是「连上了、但 magpie 回了错误状态码」。
+//
+// 上层要靠它区分两件完全不同的事：连不上（网关没跑）与连上了但被拒
+// （401 没密钥、429 被限流）。后者说明 magpie 明明在运行。
+type magpieHTTPError struct {
+	Status int
+	Msg    string
+}
+
+func (e *magpieHTTPError) Error() string {
+	if e.Msg == "" {
+		return fmt.Sprintf("magpie 返回 %d", e.Status)
+	}
+	return fmt.Sprintf("magpie 返回 %d：%s", e.Status, e.Msg)
+}
+
 func (c *MagpieClient) do(ctx context.Context, method, path string, out any) error {
-	c.refresh()
+	cfg := c.store.Get()
+	c.base = cfg.magpieURL()
 	url := c.base + path
 	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
 		return err
 	}
-	// 回环网关免密：magpie 对 127.0.0.1 的请求不要求网关密钥，带上一个
-	// 不是网关密钥的 key（比如 MAGPIE_WEB_KEY）反而会被判 401。所以这里
-	// 什么都不带。
 	req.Header.Set("Accept", "application/json")
+	// 带上 magpie 自己的网关密钥。
+	//
+	// 本机上 magpie 对回环请求免密，不带也行；但 NAS 上 magpie 常常跑在网桥
+	// 后面，看到的源地址不是回环，于是把控制台当远端：不带密钥就 401，反复
+	// 重试累计 50 次后还会被 429 限流（见 magpie internal/gateway/auththrottle.go，
+	// 带有效密钥的请求既不计数也不受影响）。密钥直接从 magpie 数据目录里读，
+	// 见 magpie_auth.go。
+	c.authorize(req, cfg)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("连接 magpie 失败: %w", err)
@@ -53,11 +75,8 @@ func (c *MagpieClient) do(ctx context.Context, method, path string, out any) err
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("magpie 拒绝了访问（%d）：网关在回环上应是免密的，请检查 magpie 的网关鉴权配置", resp.StatusCode)
-	}
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("magpie 返回 %d：%s", resp.StatusCode, strings.TrimSpace(truncate(string(body), 300)))
+		return &magpieHTTPError{Status: resp.StatusCode, Msg: strings.TrimSpace(truncate(string(body), 300))}
 	}
 	if out == nil {
 		return nil
@@ -262,11 +281,13 @@ func (c *MagpieClient) Models(ctx context.Context) ([]ModelInfo, error) {
 }
 
 func (c *MagpieClient) Statusline(ctx context.Context) (string, error) {
-	c.refresh()
+	cfg := c.store.Get()
+	c.base = cfg.magpieURL()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v1/magpie/statusline", nil)
 	if err != nil {
 		return "", err
 	}
+	c.authorize(req, cfg)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("连接 magpie 失败: %w", err)
@@ -277,18 +298,20 @@ func (c *MagpieClient) Statusline(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("magpie 返回 %d", resp.StatusCode)
+		return "", &magpieHTTPError{Status: resp.StatusCode, Msg: strings.TrimSpace(truncate(string(b), 300))}
 	}
 	return strings.TrimSpace(string(b)), nil
 }
 
 // Ping 只做一次很轻的探活，用于概览页的「服务状态」。
 func (c *MagpieClient) Ping(ctx context.Context) error {
-	c.refresh()
+	cfg := c.store.Get()
+	c.base = cfg.magpieURL()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/", nil)
 	if err != nil {
 		return err
 	}
+	c.authorize(req, cfg)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -296,9 +319,16 @@ func (c *MagpieClient) Ping(ctx context.Context) error {
 	defer resp.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return &magpieHTTPError{Status: resp.StatusCode}
 	}
 	return nil
+}
+
+// authorize 给请求带上 magpie 的网关密钥（读不到就不带，退回回环免密）。
+func (c *MagpieClient) authorize(req *http.Request, cfg Config) {
+	if key := magpieGatewayKey(cfg); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 }
 
 var errMagpieNotFound = errors.New("未找到 magpie 可执行文件")

@@ -430,9 +430,11 @@ func (s *server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 			logInfo("备份目录已迁移：%d 个文件搬到了 %s（失败 %d 个）", moved, newDir, failed)
 		}
 	}
-	// 界面形态改了，正在跑的 magpie 不会自己去读新值（它只在启动时判定），
-	// 所以立刻写进 magpie 的设置里；写不进去也不影响保存本身。
-	if s.store.Get().magpieUIMode() != oldCfg.magpieUIMode() {
+	// 界面形态改了就把新形态同步给 magpie；写不进去也不影响保存本身。
+	// 注意：这里不能只在「形态值变了」时才同步 —— 数据目录刚被改对、或者
+	// magpie 刚被重启（设置页保存时不重启），都需要补一次。
+	if s.store.Get().magpieUIMode() != oldCfg.magpieUIMode() ||
+		s.store.Get().MagpieDataDir != oldCfg.MagpieDataDir {
 		go s.applyUIMode()
 	}
 	logInfo("设置已更新")

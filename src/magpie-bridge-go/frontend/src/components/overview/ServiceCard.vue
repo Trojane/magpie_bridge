@@ -103,11 +103,13 @@ const manageable = computed(() => !!props.status?.managed)
 
 const statusLabel = computed(() => {
   if (!props.status) return t('common_loading')
+  if (props.status.authError) return t('overview_running_limited')
   if (props.status.running) return t('overview_running')
   return t('overview_stopped')
 })
 const statusDot = computed(() => {
   if (!props.status) return 'bg-ink-faint'
+  if (props.status.authError) return 'bg-warning'
   if (props.status.running) return 'bg-success'
   return unreachable.value ? 'bg-danger' : 'bg-ink-faint'
 })
@@ -155,6 +157,8 @@ const statusDot = computed(() => {
 
     <!-- 出错时把原因摊开：只说「未运行」用户根本不知道是端口冲突还是二进制跑不起来 -->
     <p v-if="status?.error" class="text-[11px] text-danger-ink break-all mb-3">{{ status.error }}</p>
+    <!-- magpie 在跑、但控制台被它拒了（401 / 429）：进程是活的，只是读不到状态 -->
+    <p v-if="status?.authError" class="text-[11px] text-warning-ink break-all mb-3">{{ status.authError }}</p>
 
     <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-faint mb-4">
       <span v-if="status && status.running">

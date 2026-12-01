@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +37,10 @@ type MagpieStatus struct {
 	StartedAt *time.Time `json:"startedAt"`
 	UptimeSec int64      `json:"uptimeSec"`
 	Error     string     `json:"error,omitempty"`
+	// AuthError 非空表示「magpie 在运行，但控制台的请求被它拒了」
+	// （没带密钥 401，或者被限流 429）。这时 Running 仍然是 true ——
+	// 进程确实活着，只是控制台读不到它的状态。
+	AuthError string `json:"authError,omitempty"`
 	// 控制台自身
 	ConsolePID      int     `json:"consolePid"`
 	ConsoleUptimeSec int64  `json:"consoleUptimeSec"`
@@ -140,12 +145,68 @@ func (m *MagpieManager) Status(ctx context.Context) MagpieStatus {
 		return st
 	}
 
-	// HTTP 不通：把错误记下来，供概览页显示「为什么连不上」。
+	// HTTP 不通：先分清「连不上」和「连上了但被拒」。
+	//
+	// 401/403/429 说明 magpie 明明在跑，只是控制台的请求被它挡了
+	// （NAS 上常见：magpie 跑在网桥后面，控制台被当成远端，没密钥就 401，
+	// 反复重试累计 50 次后被 429 限流）。这时如果把 Running 判成 false，
+	// 概览页就会显示「未运行」，还会给一个根本点不动的「启动」按钮。
+	var httpErr *magpieHTTPError
+	if errors.As(err, &httpErr) && isAuthStatus(httpErr.Status) {
+		st.Running = true
+		st.AuthError = authStatusText(httpErr)
+		// 进程信息拿不到完整版，就用 magpie 自己写的 gateway.json 兜底。
+		if pid, version, started := gatewayFileInfo(cfg.MagpieDataDir); pid > 0 {
+			st.PID = pid
+			if st.Version == "" {
+				st.Version = version
+			}
+			if !started.IsZero() {
+				up := time.Since(started)
+				st.StartedAt = &started
+				st.UptimeSec = int64(up.Seconds())
+			}
+			st.CPUPercent = sysCPU.sample()
+			st.MemUsedMB = procRSSMB(pid)
+			_, st.MemTotalMB = readMemInfo()
+		}
+		m.mu.Lock()
+		m.lastErr = st.AuthError
+		m.mu.Unlock()
+		return st
+	}
+
 	st.Error = "无法连接 magpie 网关：" + err.Error()
 	m.mu.Lock()
 	m.lastErr = st.Error
 	m.mu.Unlock()
 	return st
+}
+
+// isAuthStatus 判断这个状态码是不是「magpie 在跑、但不让控制台读」。
+func isAuthStatus(code int) bool {
+	switch code {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		return true
+	}
+	return false
+}
+
+// authStatusText 把鉴权失败翻译成一句人话，附上 magpie 的原始说明。
+func authStatusText(e *magpieHTTPError) string {
+	var why string
+	switch e.Status {
+	case http.StatusTooManyRequests:
+		why = "magpie 正在限流：连续失败鉴权太多。控制台会读 magpie 自己的网关密钥来认证，稍等片刻会自动恢复"
+	case http.StatusUnauthorized, http.StatusForbidden:
+		why = "magpie 拒绝了控制台的请求：没找到可用的网关密钥。确认「设置 › magpie 数据目录」指向 magpie 真正在用的目录（里面的 settings.json 有 lanKey）"
+	default:
+		why = "magpie 拒绝了控制台的请求"
+	}
+	if e.Msg != "" {
+		return why + "（magpie：" + e.Msg + "）"
+	}
+	return why
 }
 
 // magpieEnv 是控制台拉起 magpie 时额外注入的环境变量：
@@ -334,6 +395,33 @@ func gatewayStartedAt(dataDir string) time.Time {
 		return time.Time{}
 	}
 	return t
+}
+
+// gatewayFileInfo 读 magpie 自己写的 gateway.json，拿到 pid / 版本 / 启动时间。
+// 用在「magpie 在跑但控制台读不到状态」的场合（401 / 429），
+// 这样概览页至少还能显示进程号、版本和运行时长。
+func gatewayFileInfo(dataDir string) (pid int, version string, started time.Time) {
+	if dataDir == "" {
+		return 0, "", time.Time{}
+	}
+	b, err := os.ReadFile(filepath.Join(dataDir, "gateway.json"))
+	if err != nil {
+		return 0, "", time.Time{}
+	}
+	var g struct {
+		PID     int    `json:"pid"`
+		Version string `json:"version"`
+		Started string `json:"started"`
+	}
+	if json.Unmarshal(b, &g) != nil {
+		return 0, "", time.Time{}
+	}
+	if g.Started != "" {
+		if t, err := time.Parse(time.RFC3339, g.Started); err == nil {
+			started = t
+		}
+	}
+	return g.PID, g.Version, started
 }
 
 // expandPath 处理 ~ 与相对路径。

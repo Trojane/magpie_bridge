@@ -74,6 +74,7 @@ export interface MagpieStatus {
   startedAt: string | null
   uptimeSec: number
   error?: string
+  authError?: string
   consolePid: number
   consoleUptimeSec: number
   consoleVersion: string
