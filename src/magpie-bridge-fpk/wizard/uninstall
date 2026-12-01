@@ -9,13 +9,17 @@
       {
         "type": "radio",
         "field": "remove_data",
-        "label": "如何处理鹊桥自己的数据（配置、口令、访问记录、日志）？",
+        "label": "如何处理鹊桥自己的数据（配置、日志）？",
         "initValue": "keep",
         "options": [
           { "label": "保留数据（重新安装后配置仍在，推荐）", "value": "keep" },
-          { "label": "仅保留备份数据（删掉配置与日志，保留备份目录里的 .tar.gz）", "value": "backup" },
-          { "label": "删除全部数据", "value": "remove" }
+          { "label": "先备份配置再删除", "value": "backup" },
+          { "label": "删除鹊桥的配置与日志", "value": "remove" }
         ]
+      },
+      {
+        "type": "tips",
+        "helpText": "无论选哪一项，magpie 自己的数据目录（providers.json、密钥、用量）和已下载的 magpie 版本都不会被删除。"
       }
     ]
   }

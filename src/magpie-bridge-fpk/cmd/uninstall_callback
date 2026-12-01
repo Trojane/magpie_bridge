@@ -4,7 +4,7 @@ set -u
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 "$SCRIPT_DIR/main" stop >/dev/null 2>&1 || true
 # 控制台自己拉起的 magpie 跑在独立会话里，停控制台不会带走它。卸载时必须一起
-# 收掉：否则「删除全部数据」删了二进制，进程还占着端口，重装后界面显示运行中
+# 收掉：否则「删除数据」删了二进制，进程还占着端口，重装后界面显示运行中
 # 但重启必然失败。
 "$SCRIPT_DIR/main" stop-magpie >/dev/null 2>&1 || true
 
@@ -14,116 +14,105 @@ LOG_FILE="/tmp/magpiebridge-uninstall.log"
 log() { echo "$(date '+%F %T') $*" >> "$LOG_FILE" 2>/dev/null || true; }
 
 # 卸载向导字段：wizard/uninstall 的 field=remove_data，取值 keep|remove|backup。
-# 兼容几种常见命名，避免不同平台版本变量名不一致导致读不到。
+#
+# 2026-12-01 事故：0.1.14 → 0.1.15 用 appcenter-cli install-fpk 安装时，平台先跑
+# 了一遍卸载回调，而 ACTION 被判成 "remove"，于是 rm -rf 了整个
+# /vol1/@appdata/magpiebridge —— 里面不只是鹊桥的 config.json，还有 magpie 自己的
+# providers.json / caller-keys.json / settings.json 和版本二进制（magpieDataDir
+# 默认就指向 <数据目录>/home/.config/magpie）。用户账号、密钥、用量全丢，且平台
+# 没有快照可回滚。
+#
+# 教训有两条，都落在这里：
+#   1. 只认 wizard_remove_data 这一个变量名。以前还回落 wizard_data_action 和
+#      remove_data —— 后两个太通用，平台自己的环境里可能有同名变量，取值撞上
+#      "remove" 就会误删。
+#   2. 任何分支都不再 rm -rf 整个数据目录。卸载只清「鹊桥自己的」文件
+#      （config.json / console.log / console.pid / logs / npm-cache），
+#      home/（magpie 的数据目录）与 magpie/（版本二进制）永远保留 ——
+#      那些是 magpie 的，不是鹊桥的，删了用户就找不回来了。
 ACTION="${wizard_remove_data:-}"
-[ -n "$ACTION" ] || ACTION="${wizard_data_action:-}"
-[ -n "$ACTION" ] || ACTION="${remove_data:-}"
 
 log "start action='$ACTION' TRIM_PKGVAR='${TRIM_PKGVAR:-}' TRIM_APPDEST='${TRIM_APPDEST:-}' TRIM_APPNAME='${TRIM_APPNAME:-}'"
+# 把环境整份记下来：万一以后还有变量名撞车，日志里能直接看出是谁传的。
+env 2>/dev/null | grep -E '^(wizard_|TRIM_|remove|data)' | sort >> "$LOG_FILE" 2>/dev/null || true
 
-# backup = 只保留备份目录里的备份包，其余应用数据照常删除。
-KEEP_BACKUP=0
 case "$ACTION" in
-  backup|backup_only|keep_backup) KEEP_BACKUP=1 ;;
-  remove|delete|all|1|true|yes) ;;
-  *)
-    log "keep: 保留应用数据，结束"
-    exit 0
-    ;;
+  keep|"") log "keep: 保留全部数据，结束"; exit 0 ;;
+  backup|backup_only|keep_backup|remove|delete|all|1|true|yes) ;;
+  *) log "unknown action '$ACTION'，按保留处理"; exit 0 ;;
 esac
 
-APP_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd || echo "")
 APP_NAME="${TRIM_APPNAME:-magpiebridge}"
 
-# 逐个候选路径尝试。卸载时 TRIM_PKGVAR 不一定注入，必须能从脚本自身位置
+# 数据目录候选。卸载时 TRIM_PKGVAR 不一定注入，必须能从脚本自身位置
 # （app/cmd/..）和标准安装路径推出来。
+DATA_DIR=""
 for cand in \
   "${TRIM_PKGVAR:-}" \
-  "${APP_ROOT:+$APP_ROOT/var}" \
+  "$(CDPATH= cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd || echo "")/var" \
   "${TRIM_APPDEST:-}/../var" \
   "/var/apps/$APP_NAME/var"
 do
   [ -n "$cand" ] || continue
-  # 悬空链接也要处理（[ -e ] 对悬空链接为假）
   [ -e "$cand" ] || [ -L "$cand" ] || continue
-
-  # 关键：飞牛的 var 是符号链接（/var/apps/<app>/var -> /volx/@appdata/<app>）。
-  # rm -rf 一个符号链接只会删链接本身，真实数据在 /volx 下毫发无损——重装后
-  # 平台重建链接，配置和日志就又回来了。所以必须先解析真实路径。
+  # 飞牛的 var 是符号链接（/var/apps/<app>/var -> /volx/@appdata/<app>），
+  # rm 一个链接只删链接本身，所以必须解析真实路径。
   real=$(readlink -f -- "$cand" 2>/dev/null || echo "$cand")
   [ -n "$real" ] || real="$cand"
-
   case "$real" in
     ""|"/"|"/var"|"/var/apps"|"/var/apps/"|"/vol1"|"/vol2"|"/vol1/"|"/vol2/")
       log "skip unsafe path: cand='$cand' real='$real'"
       continue
       ;;
   esac
-
-  if [ "$KEEP_BACKUP" = "1" ]; then
-    # 「仅保留备份数据」：不能 rm -rf 整个数据目录，逐个删子项、跳过备份目录。
-    # 备份目录从 config.json 的 backupDir 读（用户在「目录」页改过的绝对路径）；
-    # 读不到就用默认的 <magpie 数据目录同级>/magpie-bridge-backups —— 那个路径
-    # 本来就不在 var 里，删除 var 不会碰到它。
-    BACKUP_PATH=""
-    if [ -f "$real/config.json" ]; then
-      BACKUP_PATH=$(sed -n 's/^[[:space:]]*"backupDir":[[:space:]]*"\(.*\)",\{0,1\}[[:space:]]*$/\1/p' "$real/config.json" | head -n 1)
-    fi
-    log "backup mode: real='$real' keep='${BACKUP_PATH}'"
-    for entry in "$real"/* "$real"/.[!.]* "$real"/..?*; do
-      [ -e "$entry" ] || [ -L "$entry" ] || continue
-      e=$(readlink -f -- "$entry" 2>/dev/null || echo "$entry")
-      # 备份目录可能被用户指到数据目录下的更深一层（如 <数据目录>/backups/mc）。
-      # 这时不能删它的父目录 backups，否则备份包会跟着没；凡是「包含 BACKUP_PATH
-      # 的祖先目录」都跳过。
-      if [ -n "$BACKUP_PATH" ]; then
-        case "$BACKUP_PATH" in
-          "$entry"|"$entry"/*|"$e"|"$e"/*)
-            log "keep '$entry' (contains backup dir '$BACKUP_PATH')"
-            continue
-            ;;
-        esac
-      fi
-      rm -rf -- "$entry" 2>>"$LOG_FILE"
-    done
-    log "backup mode done"
-    break
-  fi
-
-  log "remove cand='$cand' real='$real'"
-  rm -rf -- "$real" 2>>"$LOG_FILE"
-  rc=$?
-  # 链接本身也删掉；平台重装时会按需重建。
-  if [ -L "$cand" ]; then
-    rm -f -- "$cand" 2>>"$LOG_FILE"
-  fi
-  log "remove done rc=$rc exists=$([ -e "$real" ] && echo yes || echo no)"
+  DATA_DIR="$real"
+  break
 done
 
-# 数据共享目录里 install_callback 建的空 backups 目录不在 var 下，前面的循环删不到。
-# 只删**空**目录：里面有任何文件都原样保留（备份包不能替用户删）。
-SHARES="${TRIM_DATA_SHARE_PATHS:-}"
-LEGACY_DIRS=""
-if [ -n "$SHARES" ]; then
-  OLD_IFS="$IFS"
-  IFS=':'
-  for sh in $SHARES; do
-    [ -n "$sh" ] && LEGACY_DIRS="$LEGACY_DIRS $sh"
-  done
-  IFS="$OLD_IFS"
+if [ -z "$DATA_DIR" ]; then
+  log "no data dir found，结束"
+  exit 0
 fi
-for sh in /vol*/@appshare/magpie-bridge "/var/apps/$APP_NAME/share/magpie-bridge"; do
-  [ -d "$sh" ] && LEGACY_DIRS="$LEGACY_DIRS $sh"
+
+log "data dir='$DATA_DIR' action='$ACTION'"
+
+# backup：把鹊桥自己的配置复制到共享目录，然后按「删除鹊桥数据」处理。
+# 只复制 config.json —— 它体积小、含全部设置；日志没有备份价值。
+SHARE_DIR=""
+for sh in "${TRIM_DATA_SHARE_PATHS%%:*}" /vol*/@appshare/magpie-bridge "/var/apps/$APP_NAME/share/magpie-bridge"; do
+  [ -n "$sh" ] || continue
+  [ -d "$sh" ] || continue
+  SHARE_DIR="$sh"
+  break
 done
 
-for sh in $LEGACY_DIRS; do
-  [ -d "$sh" ] || continue
-  bk="$sh/backups"
-  if [ -d "$bk" ]; then
-    rmdir -- "$bk" 2>/dev/null && log "removed empty backups dir '$bk'" || log "keep backups dir '$bk' (not empty)"
+if [ "$ACTION" = "backup" ] || [ "$ACTION" = "backup_only" ] || [ "$ACTION" = "keep_backup" ]; then
+  if [ -n "$SHARE_DIR" ] && [ -f "$DATA_DIR/config.json" ]; then
+    mkdir -p "$SHARE_DIR/backups" 2>/dev/null || true
+    cp -a "$DATA_DIR/config.json" "$SHARE_DIR/backups/config-$(date +%Y%m%d-%H%M%S).json" 2>>"$LOG_FILE" \
+      && log "backed up config.json to '$SHARE_DIR/backups'" \
+      || log "backup config.json failed"
+  else
+    log "backup mode but no share dir or no config.json"
   fi
-  rmdir -- "$sh" 2>/dev/null && log "removed empty share dir '$sh'"
+fi
+
+# 只删鹊桥自己的文件。明确列出、逐个删，绝不 rm -rf 整个目录：
+#   config.json / console.log / console.pid / logs/ / npm-cache/ / magpie-bridge-backups/
+# 永远保留：
+#   home/  —— magpie 的数据目录（providers.json、caller-keys.json、settings.json…）
+#   magpie/ —— 由鹊桥下载的 magpie 版本二进制
+for entry in config.json console.log console.pid logs npm-cache magpie-bridge-backups; do
+  p="$DATA_DIR/$entry"
+  [ -e "$p" ] || [ -L "$p" ] || continue
+  rm -rf -- "$p" 2>>"$LOG_FILE" && log "removed '$entry'" || log "remove '$entry' failed"
 done
+log "kept home/ and magpie/ (magpie 自己的数据与版本)"
+
+# 共享目录里 install_callback 建的空 backups 目录：只删空的。
+if [ -n "$SHARE_DIR" ] && [ -d "$SHARE_DIR/backups" ]; then
+  rmdir -- "$SHARE_DIR/backups" 2>/dev/null && log "removed empty backups dir" || log "keep backups dir (not empty)"
+fi
 
 log "finished"
 exit 0
